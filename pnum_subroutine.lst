@@ -1,0 +1,65 @@
+
+      /                                                                   Page 1
+
+
+    1             /
+    2             / PNUM SUBROUTINE 
+    3             / PAGE 24
+    4             / 12/06/2026
+    5             /
+    6             
+    7       4056  CALL=4056
+    8       5461  RETURN=5461
+    9       6071  TYPE=6071
+   10       6076  PNUM=6076
+   11             
+   12       0200  START=200
+   13             
+   14       0200  *START
+   15 00200 7200  COUNT,  CLA         / set count to Zero
+   16 00201 3214          DCA X       / count stored in X
+   17 00202 1214  LOOP,   TAD X       / get count
+   18 00203 4056          CALL
+   19 00204 6076          PNUM        / print it and space 
+   20 00205 1213          TAD ASTRSK
+   21 00206 4056          CALL
+   22 00207 6071          TYPE        / print asterisk
+   23 00210 2214          ISZ X       / increment count
+   24 00211 5202          JMP LOOP    / repeat loop 
+   25 00212 5461          RETURN      / return 
+   26 00213 0252  ASTRSK, 252         / ASCII for asterisk 
+   27 00214 0000  X,      0           / count stored here,
+   28                                 / this must be a RAM
+   29                                 / location (all other
+   30                                 / can be ROM)
+   31       7776  *7776
+   32 07776 0200          COUNT
+   33 07777 5776          JMP I .-1
+
+      No detected errors
+
+      /                                                                   Page 2
+                                                                    Symbol Table
+
+    1  ASTRSK 00213 
+    2  CALL    4056 
+    3  COUNT  00200 
+    4  LOOP   00202 
+    5  PNUM    6076 
+    6  RETURN  5461 
+    7  START   0200 
+    8  TYPE    6071 
+    9  X      00214 
+
+      /                                                                   Page 3
+                                                                 Cross Reference
+
+    1 A     26  ASTRSK       20
+    2 A      7  CALL         18     18     21     21
+    3 A     15  COUNT        32     32
+    4 A     17  LOOP         24
+    5 A     10  PNUM         19     19
+    6 A      8  RETURN       25     25
+    7 A     12  START        14
+    8 A      9  TYPE         22     22
+    9 A     27  X            16     17     23

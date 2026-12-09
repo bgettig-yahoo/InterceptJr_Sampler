@@ -1,0 +1,1394 @@
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 1
+
+
+    1             /ODT-F  VERSION 3  TAPE 1
+    2             
+    3             /ODT-F
+    4             /OCTAL DEBUGGING TECHNIQUE PROGRAM
+    5             /WITH CAPACITY FOR HANDLING FIELDS
+    6             /AND BROKEN INTO ROM AND RAM SECTIONS
+    7             
+    8             /COMMANDS ARE THE SAME AS THOSE IN DEC ODT PLUS
+    9             / N.  -- SET CURRENT FIELD TO FIELD N
+   10             /         (CURRENT FIELD IS SAME AS INSTRUCTION FIELD)
+   11             / C   -- PUNCH CURRENT FIELD IN ODT FORMAT
+   12             / <LF><LF>   -- OPENS A REGISTER EQUIVALENT TO MQ
+   13             / <LF><LF><LF> -- OPENS A REGISTER CONTAINING DATA FIELD
+   14             /THESE COMMANDS HAVE NO EFFECT (OR PRODUCE HARMLESS GARBAGE) ON
+   15             /THE INDLOC SYSTEM AND OTHER SYSTEMS WHERE MULTIPLE FIELD HARDWARE
+   16             /HAS NOT BEEN IMPLEMENTED.
+   17             
+   18             
+   19             / ***** DEFINITIONS *****
+   20       0000  FI=0           /FIELD ODT-F IS IN
+   21       0000  FIA=00         /FIELD ODT-F IS IN, IN BITS 6-8
+   22       0005  ZPAT=5         /FIRST ADDRESS FOR TWO WORDS OF BREAKPOINT
+   23                            /LINKAGE IN FIELD OF PROGRAM TO BE DEBUGGED
+   24       6000  START=6000     /STARTING LOCATION FOR ODT-F
+   25             / I/O INSTRUCTIONS
+   26       6340  RUART=6340     /READ UART DATA
+   27       6341  WUART=6341     /WRITE UART
+   28       6342  SKPDR=6342     /SKP IF DATA RECD
+   29       6343  SKPTBR=6343    /SKP IF XMT RDY
+   30       6345  WCRA=6345      /WRITE TO CONTROL REGISTER A
+   31       6355  WCRB=6355      /WRITE TO CONTROL REGISTER B
+   32             /THE FOLLOWING DEFINE LOCATIONS OF VARIABLES
+   33             /ALL VARIABLES ARE IN PAGE 0
+   34       0020  TEMP=20        /TEMPORARY STORAGE
+   35       0021  TEMP2=21       /MORE TEMPORARY STORAGE
+   36       0023  TOTE=23        /DIGIT COUNT
+   37       0024  WORD=24        /NUMBER READ BY COMMAND SCANNER
+   38       0025  SCHAR=25       /CHAR INPUT BY COMMAND SCANNER
+   39       0026  SPNTER=26      /POINTER INTO COMMAND TABLE
+   40       0027  CAD=27         /CURRENT ADDRESS
+   41       0030  CADF=30       /CURRENT FIELD
+   42       0031  OCADF=31       /OLD CADF VALUE
+   43       0032  SHUT=32        /OPEN-SHUT FLAG (-1=SHUT,0=OPEN)
+   44       0033  TRAD=33        /ADDRESS BREAKPOINT IS AT
+   45       0034  TRADF=34       /FIELD BREAKPOINT IS IN
+   46       0035  CONT=35        /ADDRESS TO CONTINUE FROM
+   47       0036  IFSAVE=36      /FIELD TO CONTINUE WITH
+   48       0037  INS=37         /INSTRUCTION TO BE SIMULATED
+   49       0040  ADDR=40        /EFFECTIVE ADDRESS OF INS
+   50       0041  DFI=41         /FIELD OF INS OPERAND
+   51       0042  JADR=42        /PLACE FOR RAM PROGRAM TO RETURN TO
+   52       0043  GDADR=43       /ENTRY POINT TO RAM PROGRAM
+   53       0044  NCONT=44       /NO OF TIMES TO CONTINUE PAST BKPT (ONES CMPLMNT)
+   54       0045  KEEP=45        /PLACE TO SAVE BREAKPOINT CONTENTS
+   55       0046  CHKSUM=46      /PAPER TAPE CHECKSUM
+   56             /THE FOLLOWING LOCATIONS MAY BE EXAMINED BY ODT-F USERS
+   57       0047  ACSAVE=47      /SAVE AC
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 2
+
+
+   58       0050  LSAVE=50       /SAVE LINK
+   59       0051  MQSAVE=51        /SAVE MQ
+   60       0052  DFSAVE=52        /SAVE DATA FIELD
+   61       0053  MASK=53          /MASK FOR WORD SEARCH
+   62       0054  LIMLO=54         /LOWER BOUND FOR WORD SEARCH
+   63       0055  LIMHI=55         /UPPER BOUND FOR WORD SEARCH
+   64             /THE SUBROUTINE LINKAGE LOCATIONS WILL LOOK LIKE
+   65             /CALL1, 0        /LINKAGE TO PUSHJ ROUTINE
+   66             /       JMP I .+1
+   67             /       PUSHJ
+   68             /RETRN1, POPJ    /LINKAGE TO POPJ ROUTINE
+   69             /STACK, STACK1   /STACK POINTER
+   70             /ACTEMP,0        /SAVE AC
+   71       0056  CALL1=56
+   72       0061  RETRN1=61
+   73       0062  STACK=62
+   74       0063  ACTEMP=63
+   75             /THE BREAKPOINT RETURN LINKAGE LOCATIONS WILL LOOK LIKE
+   76             /IN FIELD PROG TO DEBUG IS IN, AT ZPAT:
+   77             /ZPAT,  CIF FIA
+   78             /       JMP ZPAT1
+   79             /IN FIELD FI:
+   80             /ZPAT1, JMP I .+1
+   81             /       BKPT
+   82       0064  ZPAT1=64
+   83             /RAM PROGRAM LOCATIONS. THESE LOCATIONS ARE MODIFIED BY
+   84             /GETCAD, SETCAD AND CDF ROUTINES AND THEN EXECUTED FOR
+   85             /CHANGING FIELDS AND SIMULATING INSTRUCTION EXECUTION
+   86             /DFSET1,0         /CDF INS FOR MEMORY REFERENCE
+   87             /NEWINS,C         /INSTRUCTION TO SIMULATE
+   88             /       SKP
+   89             /       ISZ JADR    /SIMULATE SKIP
+   90             /IFSET,C          /CIF INSTRUCTION
+   91             /DFSET,0          /CDF INSTRUCTION
+   92             /       JMP I JADR  /BACK TO ROM OR PROGRAM TO BE DEBUGGED
+   93       0066  DFSET1=66
+   94       0067  NEWINS=67
+   95       0072  IFSET=72
+   96       0073  DFSET=73
+   97             /FIRST LOCATION OF RETURN ADDRESS STACK
+   98       0074  STACK1=74
+   99             
+  100             
+  101             
+  102             
+  103             /ODT-F VERSION 3 TAPE 2
+  104             
+  105             
+  106             / ***** FIRST ROM PAGE
+  107       6000  *START
+  108             
+  109             / ***** INITIALIZE ROUTINE *****
+  110 06000 7200  INIT,  CLA
+  111 06001 1236         TAD SUB1             /INIT SUBROUTINE LINKAGE
+  112 06002 3057         DCA CALL1+1
+  113 06003 1237         TAD SUB2
+  114 06004 3060         DCA CALL1+2
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 3
+
+
+  115 06005 1240         TAD SUB3
+  116 06006 3061         DCA RETRN1
+  117 06007 1241         TAD STACKI
+  118 06010 3062         DCA STACK
+  119 06011 1242         TAD RAM1             /INIT RAM PROGRAM LOCATIONS
+  120 06012 3070         DCA NEWINS+1
+  121 06013 1243         TAD RAM2
+  122 06014 3071         DCA NEWINS+2
+  123 06015 1244         TAD RAM3
+  124 06016 3074         DCA DFSET+1
+  125 06017 1245         TAD TRAP3            /INIT BKPT JUMP LINKAGE
+  126 06020 3064         DCA ZPAT1
+  127 06021 1246         TAD TRAP4
+  128 06022 3065         DCA ZPAT1+1
+  129 06023 7040         CMA                  /SET DFSAVE TO "UNDEFINED" VALUE
+  130 06024 3052         DCA DFSAVE
+  131 06025 6345         WCRA                 /INIT I/O -- REG A <= 0000
+  132 06026 7200         CLA                  /REG B <= 0060
+  133 06027 1247         TAD K0060
+  134 06030 6355         WCRB
+  135 06031 7200         CLA
+  136 06032 4056         CALL                 /TYPE CR,LF
+  137 06033 6400         CRLF
+  138 06034 5635         JMP I PCREAD         /GO TO COMMAND SCANNER
+  139             
+  140             / *** CONSTANTS
+  141 06035 6200  PCREAD, READ
+  142 06036 5460  SUB1,   JMP I CALL1+2
+  143 06037 6050  SUB2,   PUSHJ
+  144 06040 6061  SUB3,   POPJ
+  145 06041 0074  STACKI, STACK1
+  146 06042 7410  RAM1,   SKP
+  147 06043 2042  RAM2,   ISZ JADR
+  148 06044 5442  RAM3,   JMP I JADR
+  149 06045 5465  TRAP3,  JMP I ZPAT1+1
+  150 06046 7236  TRAP4,  BKPT
+  151 06047 0060  K0060,  60
+  152             
+  153             / ***** CALL AND RETURN ROUTINES *****
+  154             /JMS WILL NOT WORK IN A ROM SINCE THE FIRST WORD OF THE
+  155             /SUBROUTINE CANNOT BE WRITTEN WITH THE RETURN ADDRESS.
+  156             /HENCE, A SUBROUTINE IS CALLED BY
+  157             /        CALL
+  158             /        <SUBROUTINE NAME>
+  159             /AND RETURNED FROM BY
+  160             /        RETURN
+  161             /WHERE
+  162       4056  CALL=JMS CALL1               /CALL SUBROUTINE OPCODE
+  163       5461  RETURN=JMP I RETRN1          /RETURN FROM SUBROUTINE OPCODE
+  164             /CALL THE FOLLOWING ROUTINES THROUGH THE SUBROUTINE
+  165             /LINKAGE IN PAGE ZERO (SEE TAPE 1)
+  166             /ROUTINE TO CALL A SUBROUTINE AND PUSH
+  167             /RETURN ADDRESS ON STACK
+  168 06050 3063  PUSHJ,  DCA     ACTEMP       /SAVE AC
+  169 06051 2062          ISZ     STACK        /UPDATE STACK PTR
+  170 06052 1056          TAD     CALL1        /GET USER RETURN ADDRESS
+  171 06053 7001          IAC                  /INCREMENT PAST ARGUMENT
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 4
+
+
+  172 06054 3462          DCA I   STACK        /PUT IT ON STACK
+  173 06055 1456          TAD I   CALL1        /GET USER ENTRY ADDRESS
+  174 06056 3056          DCA     CALL1        /PUT IT IN CALL
+  175 06057 1063          TAD     ACTEMP       /RESTORE AC
+  176 06060 5456          JMP I   CALL1        /GO TO USER ROUTINE
+  177             /ROUTINE TO RETURN FROM A SUBROUTINE, POPPING RETURN ADDRESS
+  178             /OFF STACK
+  179 06061 3063  POPJ,   DCA     ACTEMP      /SAVE AC
+  180 06062 1462          TAD   I STACK       /GET RETURN ADDRESS
+  181 06063 3056          DCA     CALL1       /SAVE IT IN CALL1
+  182 06064 7060          CMA CML            /-1 IN AC, COMPLEMENT L
+  183 06065 1062          TAD     STACK      /DECREMENT STACK PTR
+  184                     / (CARRY RESTORES L)
+  185 06066 3062          DCA     STACK      /RESTORE UPDATED STACK PTR.
+  186 06067 1063          TAD     ACTEMP     /RESTORE AC
+  187 06070 5456          JMP   I CALL1      /RETURN
+  188             
+  189             / ***** PRINT SUBROUTINES *****
+  190             /SUBROUTINE TO TYPE A CHARACTER
+  191             /CHAR ASSUMED IN AC
+  192 06071 6341  TYPE,   WUART              /WRITE UART
+  193 06072 6343          SKPTBR
+  194 06073 5272          JMP     .-1        /WAIT FOR XMT READY
+  195 06074 7200          CLA
+  196 06075 5461          RETURN            /RETURN
+  197             /SUBROUTINE TO PRINT A NUMBER
+  198             /PRINT CONTENTS OF AC IN OCTAL FOLLOWED BY A SPACE
+  199 06076 3020  PNUM,   DCA     TEMP       /SAVE NUMBER
+  200 06077 1323          TAD     M4         /INITIALIZE COUNT OF DIGITS
+  201 06100 3023          DCA     TOTE       /PRINTED
+  202 06101 1020          TAD     TEMP       /GET BACK NUMBER
+  203 06102 7004          RAL                /FIRST SHIFT INTO LINK
+  204             /LOOP 4 TIMES -- PRINT A DIGIT
+  205 06103 7004  PNUM2,  RAL                /SHIFT AC,L THREE LEFT
+  206 06104 7006          RTL
+  207 06105 3020          DCA     TEMP       /SAVE NUMBER
+  208 06106 1020          TAD     TEMP       /GET IT BACK
+  209 06107 0324          AND     P7         /ISOLATE DIGIT
+  210 06110 1326          TAD     P260       /CONVERT TO ASCII
+  211 06111 4056          CALL;   TYPE        /TYPE IT OUT
+      06112 6071
+  212 06113 1020          TAD     TEMP       /GET BACK AC (NOTE L STILL SAME)
+  213 06114 2023          ISZ     TOTE       /FOURTH ITERATION?
+  214 06115 5303          JMP     PNUM2      /LOOP IF NOT.
+  215             /PRINT A SPACE
+  216 06116 7200          CLA
+  217 06117 1325          TAD     P240       /GET ASCII CODE FOR SPACE
+  218 06120 4056          CALL; TYPE         /TYPE IT OUT
+      06121 6071
+  219 06122 5461          RETURN            /RETURN
+  220             
+  221             / *** CONSTANTS
+  222 06123 7774  M4,     -4
+  223 06124 0007  P7,      7
+  224 06125 0240  P240,   240
+  225 06126 0260  P260,   260
+  226             
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 5
+
+
+  227             
+  228             
+  229             
+  230             /ODT-F  VERSION 3  TAPE 3
+  231             
+  232             
+  233             / ***** SECOND ROM PAGE
+  234       6200  *START+200
+  235             
+  236             / ***** COMMAND SCANNER *****
+  237             /THE COMMAND SCANNER INPUTS A COMMAND OF THE FORM
+  238             /((NUMBER))(CHAR)  (WHERE THE NUMBER IS OPTIONAL).
+  239             /IT STORES THE NUMBER IN "WORD" AND JUMPS TO THE
+  240             /ROUTINE ASSOCIATED WITH THE CHARACTER.
+  241             /INITIALIZE NUMBER SCANNER
+  242 06200 7200  READ,   CLA
+  243 06201 3024          DCA     WORD       /SET WORD TO ZERO
+  244 06202 1333          TAD     SM5
+  245 06203 3023          DCA     TOTE       /SET TOTE TO -5
+  246             /INPUT A CHAR
+  247 06204 6342  READ1,  SKPDR
+  248 06205 5204          JMP     .-1        /WAIT FOR DATA READY
+  249 06206 7200          CLA
+  250 06207 6340          RUART             /(AC(4-11) <= UART)
+  251 06210 0336          AND     K0377     /STRIP BITS 0-3
+  252 06211 3025          DCA     SCHAR     /SAVE CHARACTER
+  253             /ECHO CHAR ON TTY
+  254 06212 1025          TAD     SCHAR     /RETRIEVE CHAR
+  255 06213 4056          CALL
+  256 06214 6071          TYPE              /TYPE IT OUT
+  257             /NUMBER SCANNER
+  258             /SEE IF SCHAR IS OCTAL DIGIT
+  259 06215 1025          TAD     SCHAR     /GET CHAR ("0"=260,"7"=267)
+  260 06216 1332          TAD     SM270     /SUB 270 ("0"=-10,"7"=-11)
+  261 06217 7500          SMA               /IF AC NOT NEG, THEN CHAR HAS
+  262                                       /CODE GTR THAN THAT OF DIGIT
+  263 06220 5235          JMP     READ2     /SO GO TO CHAR HANDLER.
+  264 06221 1334          TAD     SP10      /ADD 10 ("0"=0,"7"=7)
+  265 06222 7510          SPA               /IF AC NEG, THEN CHAR HAS
+  266                                       /CODE LESS THAN THAT OF DIGIT
+  267 06223 5235          JMP     READ2     /SO GO TO CHAR HANDLER
+  268             /ADD DIGIT TO PARTIAL NUMBER IN WORD
+  269 06224 3020          DCA     TEMP      /SAVE DIGIT
+  270 06225 1024          TAD     WORD      /GET NUMBER SO FAR
+  271 06226 7104          CLL RAL           /SHIFT AC LEFT THREE BITS
+  272 06227 7006          RTL
+  273 06230 1020          TAD     TEMP      /ADD IN NEW DIGIT
+  274 06231 3024          DCA     WORD      /SAVE RESULT IN WORD
+  275             /CHECK FOR TOO MANY DIGITS, RETURN TO CHAR RDR
+  276 06232 2023          ISZ     TOTE      /5 DIGITS TYPED?
+  277 06233 5204          JMP     READ1     /NO - GET NEXT CHAR
+  278 06234 5323          JMP     ERROR     /YES - GO TO ERROR
+  279             /CHAR SCANNER
+  280             /FIND INPUT CHAR IN TABLE1 AND JUMP TO THE
+  281             /ASSOCIATED ROUTINE IN TABLE2
+  282             /INITIALIZE SEARCH LOOP
+  283 06235 7200  READ2,  CLA
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 6
+
+
+  284 06236 1256          TAD     BLIST     /GET PTR TO BEGIN OF TABLE1
+  285 06237 3026          DCA     SPNTER    /INIT PTR INTO TABLE1
+  286             /SEARCH LOOP
+  287 06240 1426  READ3,  TAD   I SPNTER    /GET CHAR FROM TABLE1
+  288 06241 2026          ISZ     SPNTER    /POINT SPNTER AT NEXT CHAR
+  289 06242 7510          SPA               /SKIP IF NOT END OF TABLE1
+  290                                       /(TABLE1 FOLLOWED BY NEG #)
+  291 06243 5323          JMP     ERROR     /CHAR NOT IN TABLE1 - ERROR
+  292 06244 7041          CIA               /NEGATE TABLE CHAR
+  293 06245 1025          TAD     SCHAR     /ADD INPUT CHAR
+  294 06246 7640          SZA CLA           /SUM ZERO IF CHARS SAME, SKIP
+  295                                       /IF SO
+  296 06247 5240          JMP     READ3     /OTHERWISE, CONTINUE LOOP
+  297             /JUMP TO ASSOCIATED ROUTINE IN TABLE2
+  298 06250 1026          TAD     SPNTER          /GET PTR INTO TABLE1
+  299                                             /(SPNTR NOW POINTS ONE PAST
+  300                                             / MATCHING CHAR).
+  301 06251 1257          TAD     LTABL           /CONVERT INTO PTR INTO TABLE2
+  302 06252 3020          DCA     TEMP            /PUT TABLE2 ENTRY
+  303 06253 1420          TAD   I TEMP            / INTO AC
+  304 06254 3020          DCA     TEMP            /JUMP TO LOC POINTED TO
+  305 06255 5420          JMP   I TEMP            / BY TABLE ENTRY
+  306 06256 6260  BLIST,  TABLE1                  /POINTER TO BEGINNING OF TABLE1
+  307 06257 0021  LTABL,  TABLE2-TABLE1-1         /CONSTANT TO GET CORRESPONDING
+  308                                             / LOC IN TABLE2
+  309             
+  310             / *** COMMAND SCANNER TABLES ***
+  311             /EACH ENTRY IN TABLE1 CONTAINS A CHAR.
+  312             /THE CORRESPONDING ENTRY IN TABLE2 CONTAINS A
+  313             /PROCEDURE ASSOCIATED WITH THAT CHAR.
+  314 06260 0215  TABLE1, 215     / CR
+  315 06261 0212          212     / LF ; , = 254 ; LF = 212
+  316 06262 0257          257     / /
+  317 06263 0256          256     / .
+  318 06264 0301          301     / A
+  319 06265 0315          315     / M
+  320 06266 0337          337     / _
+  321 06267 0336          336     / ^
+  322 06270 0302          302     / B
+  323 06271 0307          307     / G
+  324 06272 0303          303     / C
+  325 06273 0327          327     / W
+  326 06274 0320          320     / P
+  327 06275 0305          305     / E
+  328 06276 0324          324     / T
+  329 06277 0321          321     / Q
+  330 06300 0273          273     / ;
+  331 06301 7777           -1     /TABLE FOLLOWED BY NEG NUMBER
+  332 06302 6616  TABLE2, CRDO    / 6616
+  333 06303 6625          LFDO    / 6625
+  334 06304 6601          SLDO    / 6601
+  335 06305 6654          DOTDO   / 6654
+  336 06306 6727          ADD     / 6727
+  337 06307 6730          MDO     / 6715
+  338 06310 6715          BADO    / 6715
+  339 06311 6670          UADO    / 6670
+  340 06312 7215          BDO     / 7725
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 7
+
+
+  341 06313 7200          GDO     / 7200
+  342 06314 7000          CDO     / 7000
+  343 06315 7303          WDO     / 7303
+  344 06316 7502          PDO     / 7502
+  345 06317 7464          EDO     / 7464
+  346 06320 7471          TDO     / 7471
+  347 06321 7454          QDO     / 7454
+  348 06322 7451          SEMIDO  / 7451
+  349                     
+  350             / ***** ERROR HANDLER *****
+  351             /TYPE "?" AND RETURN TO COMMAND SCANNER
+  352 06323 7200  ERROR,  CLA
+  353 06324 1335          TAD     SP277          /GET QUESTION MARK
+  354 06325 4056          CALL
+  355 06326 6071          TYPE                   /TYPE IT OUT
+  356 06327 4056          CALL
+  357 06330 6400          CRLF                   /TYPE CR,LF
+  358 06331 5200          JMP     READ           /GO TO COMMAND SCANNER
+  359             
+  360             / *** CONSTANTS ***
+  361 06332 7510  SM270,  -270
+  362 06333 7773  SM5,    -5
+  363 06334 0010  SP10,   10
+  364 06335 0277  SP277,  277
+  365 06336 0377  K0377,  377
+  366             
+  367             
+  368             
+  369             
+  370             /ODT-F VERSION 3 TAPE 4
+  371             
+  372             
+  373             / ***** THIRD ROM PAGE *****
+  374       6400  *START+400
+  375             
+  376             / ***** EXAMINE DEPOSIT ROUTINES *****
+  377             /SUBROUTINE TO TYPE CR, LF AND SHUT REGISTER
+  378 06400 1257  CRLF,   TAD     TP215          /GET CR
+  379 06401 4056          CALL
+  380 06402 6071          TYPE                   /TYPE IT
+  381 06403 1256          TAD     TP212          /GET LF
+  382 06404 4056          CALL
+  383 06405 6071          TYPE                   /TYPE IT
+  384 06406 7040          CMA                    /SET AC TO -1
+  385 06407 3032          DCA     SHUT           /STORE IN SHUT
+  386 06410 5461          RETURN                 /RETURN
+  387             /SUBROUTINE TO CLOSE REG
+  388             /SEE IF REG ALREADY SHUT
+  389 06411 2032  CLOSE,  ISZ     SHUT           /SKIP IF SHUT=-1
+  390 06412 7410          SKP
+  391 06413 5461          RETURN                 /RETURN IF REG ALREADY SHUT
+  392             /SEE IF VALUE TYPED IN
+  393 06414 4056          CALL
+  394 06415 6423          NTYPED
+  395 06416 5461          RETURN                 /RETURN IF NOT
+  396             /STORE TYPED VALUE IN REG
+  397 06417 1024          TAD     WORD           /GET NEW VALUE
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 8
+
+
+  398 06420 4056          CALL
+  399 06421 6442          SETCAD                 /STORE IT IN CAD
+  400 06422 5461          RETURN                 /RETURN
+  401             /SUBROUTINE TO SEE IF NUMBER HAS BEEN TYPED
+  402             /SKIP ON RETURN IF ANY NUMBER HAS BEEN TYPED SINCE
+  403             /LAST COMMAND
+  404 06423 1023  NTYPED, TAD     TOTE           /TOTE IS -5 INITIALLY, AND
+  405 06424 7041          CIA                    / INCREMENTED ONLY IF A NUMBER
+  406 06425 1255          TAD     TM5            / IS TYPED
+  407 06426 7640          SZA CLA                /SKIP IF TOTE=-5
+  408 06427 2462          ISZ   I STACK          /INCREMENT RETURN ADDR
+  409 06430 5461          RETURN
+  410             /SUBROUTINE TO GET CONTENTS OF CURRENT LOCATION
+  411             /NEW CONTENTS RETURNED IN AC
+  412 06431 1030  GETCAD, TAD     CADF          /GET FIELD OF CURRENT LOC
+  413 06432 1260          TAD     TP6201         /ADD IN "CDF" INSTRUCTION
+  414 06433 3073          DCA     DFSET          /STORE IT IN RAM PROGRAM
+  415 06434 1261          TAD     PGTCD1         /SET RAM PROG TO RETURN TO GETCD1
+  416 06435 3042          DCA     JADR
+  417 06436 5073          JMP     DFSET           /EXECUTE RAM PROGRAM - CHANGE FIELD
+  418                                             /TO THAT OF CURRENT LOCATION
+  419 06437 1427  GETCD1, TAD   I CAD            /GET CONTENTS OF CURRENT LOC
+  420 06440 6201          CDF     FIA            /RESTORE DATA FIELD
+  421 06441 5461          RETURN                 /RETURN
+  422             /SUBROUTINE TO SET CONTENTS OF CURRENT LOCATION
+  423             /NEW CONTENTS PASSED IN AC
+  424 06442 3020  SETCAD, DCA     TEMP           /SAVE AC
+  425 06443 1030          TAD     CADF           /GET FIELD OF CURRENT LOC
+  426 06444 1260          TAD     TP6201         /ADD IN "CDF" INSTRUCTION
+  427 06445 3073          DCA     DFSET          /STORE IT IN RAM INSTRUCTION
+  428 06446 1262          TAD     PSTCD1         /SET RAM PROG TO RETURN TO SETCD1
+  429 06447 3042          DCA     JADR
+  430 06450 5073          JMP     DFSET          /EXECUTE RAM PROGRAM - CHANGE FIELD
+  431                                             /TO THAT OF CURRENT LOCATION
+  432 06451 1020  SETCD1, TAD     TEMP           /RESTORE AC
+  433 06452 3427          DCA   I CAD            /SET CURRENT LOC TO NEW VALUE
+  434 06453 6201          CDF     FIA            /RESTORE DATA FIELD
+  435 06454 5461          RETURN                 /RETURN
+  436             
+  437             / *** CONSTANTS ***
+  438 06455 7773  TM5,     -5
+  439 06456 0212  TP212,   212
+  440 06457 0215  TP215,   215
+  441 06460 6201  TP6201,  6201
+  442 06461 6437  PGTCD1,  GETCD1
+  443 06462 6451  PSTCD1,  SETCD1
+  444             
+  445             
+  446             
+  447             
+  448             /ODT-F  VERSION 3  TAPE 5
+  449             
+  450             
+  451             / ***** EXAMINE/DEPOSIT ROUTINES - CONTINUED *****
+  452             
+  453             / ***** FOURTH ROM PAGE *****
+  454       6600  *START+600
+
+      /ODT-F  VERSION 3  TAPE 1                                           Page 9
+
+
+  455             /TRANSFER ADDRESS TO COMMAND SCANNER
+  456 06600 6200  COMM,   READ
+  457             /SLASH HANDLER
+  458             /OPEN LOCATION "CADF"."CAD"
+  459             /IF NUMBER TYPED, SET CAD
+  460 06601 1031  SLDO,   TAD     OCADF
+  461 06602 3030          DCA     CADF
+  462 06603 4056          CALL
+  463 06604 6423          NTYPED               /SEE IF NUMBER TYPED
+  464 06605 5210          JMP     SLDO1        /NO NUM TYPED, LEAVE CAD ALONE
+  465 06606 1024          TAD     WORD         /ELSE GET NUM TYPED
+  466 06607 3027          DCA     CAD          /AND SET CAD TO IT
+  467             /TYPE CONTENTS OF "CADF"."CAD"
+  468 06610 3032  SLDO1,  DCA     SHUT         /SET REGISTER STATUS TO "OPEN"
+  469 06611 4056          CALL
+  470 06612 6431          GETCAD              /GET CONTENTS OF CURRENT LOC
+  471 06613 4056          CALL
+  472 06614 6076          PNUM                /TYPE IT OUT
+  473 06615 5600          JMP I   COMM        /RETURN TO COMMAND SCANNER
+  474             /CR HANDLER
+  475             /CLOSE LOCATION
+  476 06616 4056  CRDO,   CALL
+  477 06617 6411          CLOSE               /CLOSE LOCATION
+  478 06620 1031          TAD     OCADF
+  479 06621 3030          DCA     CADF
+  480 06622 4056          CALL
+  481 06623 6400          CRLF                /TYPE CR,LF
+  482 06624 5600          JMP I   COMM        /GET NEXT COMMAND
+  483             /LF HANDLER
+  484             /CLOSE LOCATION AND OPEN NEXT LOCATION
+  485 06625 4056  LFDO,   CALL
+  486 06626 6411          CLOSE               /CLOSE LOCATION
+  487 06627 1344          TAD     SP215       /GET CR
+  488 06630 4056          CALL
+  489 06631 6071          TYPE               /TYPE IT
+  490 06632 4056          CALL               / CALL = 6071
+  491 06633 6071          TYPE               / TYPE = 4056  /TYPE A NULL (GIVES TIME FOR CR)
+  492 06634 2027          ISZ     CAD        /POINT CAD AT NEXT LOC
+  493 06635 7000          NOP                /IN CASE ISZ SKIPS
+  494 06636 1030          TAD     CADF       /COMPARE CURRENT AND SAVED FIELDS
+  495 06637 7041          CIA
+  496 06640 1031          TAD     OCADF
+  497 06641 7650          SNA CLA            /DIFFERENT?
+  498 06642 5245          JMP     LFDO1      /NO - GO ON
+  499 06643 4056          CALL               /YES - PRINT FIELD
+  500 06644 7347          PFIELD
+  501             /THE FOLLOWING IS AN ENTRY POINT FOR ANY ROUTINE
+  502             /THAT TYPES OUT WHAT LOCATION IT IS OPENING.
+  503 06645 1027  LFDO1,  TAD     CAD        /GET CAD
+  504 06646 4056          CALL
+  505 06647 6076          PNUM               /TYPE IT OUT
+  506 06650 1345          TAD     SP257      /GET ASCII FOR "/"
+  507 06651 4056          CALL
+  508 06652 6071          TYPE               /TYPE IT OUT
+  509 06653 5210          JMP     SLDO1      /REST IS LIKE OPEN REG ROUTINE
+  510             /. HANDLER
+  511             /SET FIELD OF CURRENT LOCATION
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 10
+
+
+  512 06654 1024  DOTDO,  TAD     WORD       /GET FIELD SPEC FROM WORD
+  513 06655 7104          CLL RAL           /FIELD SPEC INTO BITS 6-8
+  514 06656 7006          RTL
+  515 06657 3030          DCA     CADF      /STORE IT AS CURRENT FIELD
+  516 06660 1030          TAD     CADF
+  517 06661 3031          DCA     OCADF
+  518 06662 1052          TAD     DFSAVE    /DFSAVE INITIALIZED?
+  519 06663 7700          SMA CLA
+  520 06664 5600          JMP I   COMM      /YES - RETURN
+  521 06665 1030          TAD     CADF      /NO - INIT DFSAVE TO CADF
+  522 06666 3052          DCA     DFSAVE
+  523 06667 5600          JMP I   COMM      /GET NEXT COMMAND
+  524             /[ HANDLER
+  525             /PRETEND CAD IS A MEMORY REFERENCE INS AND OPEN
+  526             /LOCATION REFERENCED. IGNORE I BIT.
+  527 06670 4056  UADO,   CALL
+  528 06671 6411          CLOSE              /CLOSE LOCATION
+  529 06672 4056          CALL
+  530 06673 6400          CRLF               /TYPE CR,LF
+  531 06674 4056          CALL
+  532 06675 6431          GETCAD             /GET CONTENTS
+  533 06676 3020          DCA     TEMP       /SAVE THEM IN TEMP
+  534 06677 1031          TAD     OCADF
+  535 06700 3030          DCA     CADF
+  536 06701 1020          TAD     TEMP       /GET BACK CONTENTS
+  537 06702 0342          AND     SP177         /ISOLATE PAGE ADDR BITS
+  538 06703 3021          DCA     TEMP2         /AND SAVE THEM IN TEMP2
+  539 06704 1020          TAD     TEMP          /GET CONTENTS AGAIN
+  540 06705 0343          AND     SP200         /ISOLATE PAGE ZERO BIT
+  541 06706 7650          SNA CLA               /REFERENCE TO PAGE ZERO?
+  542 06707 5312          JMP     UADC1         /YES - SKIP NEXT CODE
+  543 06710 1027          TAD     CAD           /NO - GET CURRENT ADDR
+  544 06711 0351          AND     SP7600        /ISOLATE PAGE NUMBER
+  545 06712 1021  UADC1,  TAD     TEMP2         /ADD IN PAGE ADDR
+  546 06713 3027          DCA     CAD           /PUT INTO CAD
+  547 06714 5245          JMP     LFDO1         /REST LIKE LF
+  548             /_ HANDLER
+  549             /OPEN LOC POINTED AT BY CURRENT LOC
+  550 06715 4056  BADO,   CALL
+  551 06716 6411          CLOSE                /CLOSE CURRENT LOC
+  552 06717 4056          CALL
+  553 06720 6400          CRLF                 /TYPE CR,LF
+  554 06721 4056          CALL
+  555 06722 6431          GETCAD               /GET CONTENTS OF CURRENT LOC
+  556 06723 3027          DCA     CAD          /MAKE IT INTO NEW LOC
+  557 06724 1031          TAD     OCADF
+  558 06725 3030          DCA     CADF
+  559 06726 5245          JMP     LFDO1        /REST LIKE LF
+  560             / A,M,I HANDLER
+  561             /OPEN LOC CONTAINING AC, MASK, OR INSTRUCTION FIELD
+  562 06727 1337  ADD,    TAD     ADDR1        /GET REGISTER ADDRESS - ACSAVE
+  563 06730 1340  MDO,    TAD     ADDR2        /OR MASK
+  564 06731 3027          DCA     CAD          /PUT INTO CAD
+  565 06732 1030          TAD     CADF
+  566 06733 3031          DCA     OCADF
+  567 06734 1341          TAD     ADDR4
+  568 06735 3030          DCA     CADF
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 11
+
+
+  569 06736 5210          JMP     SLDO1        /REST LIKE SLASH
+  570 06737 7774  ADDR1,  ACSAVE-MASK
+  571 06740 0053  ADDR2,  MASK
+  572 06741 0000  ADDR4,  FIA
+  573             
+  574             / *** CONSTANTS ***
+  575 06742 0177  SP177,   177
+  576 06743 0200  SP200,   200
+  577 06744 0215  SP215,   215            // cr = 215, * = 252
+  578 06745 0257  SP257,   257
+  579 06746 0260  SP260,   260
+  580 06747 0400  SP400,   400
+  581 06750 6201  SP6201,  6201
+  582 06751 7600  SP7600,  7600
+  583             
+  584             
+  585             
+  586             
+  587             /ODT-F VERSION 3 TAPE 6
+  588             
+  589             
+  590             / ***** BREAKPOINT/CONTINUE ROUTINES *****
+  591             
+  592             / ***** FIFTH ROM PAGE *****
+  593       7000  *START+1000
+  594             / C HANDLER
+  595             /CONTINUE EXECUTION OF PROGRAM
+  596 07000 1031  CDO,    TAD     OCADF
+  597 07001 3030          DCA     CADF
+  598 07002 4056          CALL; CRLF          /TYPE CR,LF
+      07003 6400
+  599 07004 1024          TAD     WORD        /SET CONTINUE COUNT TO
+  600 07005 7040          CMA                / ITERATE PAST BREAKPOINT
+  601 07006 3044          DCA     NCONT      / SPECIFIED NUMBER OF TIMES
+  602             /SIMULATE EXECUTION OF THE INSTRUCTION IN
+  603             /LOCATION CONTF.CONT
+  604             /HANDLE IOT OR OPERATE INSTRUCTION
+  605 07007 1035  CONT0,  TAD     CONT        /SET CADF.CAD TO CONTF.CONT
+  606 07010 3027          DCA     CAD
+  607 07011 1036          TAD     IFSAVE      /IFSAVE IS CONTINUE FIELD
+  608 07012 3030          DCA     CADF
+  609 07013 4056          CALL
+  610 07014 6431          GETCAD             /GET CONTINUE INSTRUCTION
+  611 07015 3037          DCA     INS        /STORE IT IN INS
+  612 07016 2035          ISZ     CONT       /POINT CONT AT NEXT INS TO EXECUTE
+  613 07017 1035          TAD     CONT       /SET ADDR TO CONT PROG EXEC FROM
+  614 07020 3025          DCA     SCHAR
+  615 07021 1037          TAD     INS
+  616 07022 7100          CLL
+  617 07023 1346          TAD     FP2000     /OVERFLOW SETS L FOR IOT OR OPER
+  618 07024 7620          SNL CLA
+  619 07025 5233          JMP     CONT1      /JMP IF NOT IOT OR OPER
+  620 07026 1037          TAD     INS        /NEWINS = INS
+  621 07027 3067          DCA     NEWINS
+  622 07030 1334          TAD     PNWINS     /SET RAM PROGRAM EXECUTION TO
+  623 07031 3043          DCA     GDADR      /BEGIN FROM "NEWINS"
+  624 07032 5740          JMP I   PCNT5      /GO TO EXECUTE RAM
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 12
+
+
+  625             /PUT EFFECTIVE ADDRESS OF MEMORY REFERENCE INSTRUCTION
+  626             /INTO ADDR
+  627 07033 1037  CONT1,  TAD     INS
+  628 07034 0343          AND     FP177      /GET ADDRESS ON PAGE
+  629 07035 3040          DCA     ADDR
+  630 07036 1037          TAD     INS        /TEST FOR ZERO PAGE
+  631 07037 0344          AND     FP200
+  632 07040 7650          SNA CLA
+  633 07041 5247          JMP     CONT2      /ZERO PAGE - GO ON
+  634 07042 7040          CMA                /CURRENT PAGE - GET INS LOCATION
+  635 07043 1035          TAD     CONT       /CONT POINTS ONE PAST INS LOC
+  636 07044 0351          AND     FP7600     /ISOLATE PAGE NUMBER
+  637 07045 1040          TAD     ADDR       /ADD TO GET
+  638 07046 3040          DCA     ADDR       /NEW EFFECTIVE ADDRESS
+  639             /HANDLE INDIRECT REFERENCE
+  640 07047 1036  CONT2,  TAD     IFSAVE     /ASSUME EA IS IN INSTRUCTION FIELD
+  641 07050 3041          DCA     DFI        /SO SET DFI = IFSAVE
+  642 07051 1037          TAD     INS        /TEST INS FOR INDIRECT
+  643 07052 0345          AND     FP400
+  644 07053 7650          SNA CLA
+  645 07054 5276          JMP     CONT3      /DIRECT - GO ON
+  646 07055 1052          TAD     DFSAVE     /INDIRECT - SO EA IS IN DATA FIELD
+  647 07056 3041          DCA     DFI        /SO SET DFI = DFSAVE
+  648 07057 1040          TAD     ADDR       /SET CAD = ADDR
+  649 07060 3027          DCA     CAD
+  650             /HANDLE AUTO-INCREMENT
+  651 07061 1040          TAD     ADDR       /SEE IF ADDR IS AUTO-INC REGISTER
+  652 07062 0352          AND     FP7770
+  653 07063 1342          TAD     FM10
+  654 07064 7640          SZA CLA
+  655 07065 5273          JMP     CONT2A     /NOT AUTO-INC - GO ON
+  656 07066 4056          CALL                    /AUTO-INCR - GET REGISTER VALUE
+  657 07067 6431          GETCAD
+  658 07070 7001          IAC                     /INCREMENT IT
+  659 07071 4056          CALL                    /AND RESTORE
+  660 07072 6442          SETCAD
+  661             /FINISH HANDLING INDIRECT
+  662 07073 4056  CONT2A, CALL                    /GET CONTENTS OF ADDR
+  663 07074 6431          GETCAD
+  664 07075 3040          DCA     ADDR            /AND MAKE THAT NEW ADDR
+  665             /HANDLE JMS, JMP INSTRUCTIONS
+  666 07076 1037  CONT3,  TAD     INS             /SEE IF INS IS JMP OR JMS
+  667 07077 7100          CLL
+  668 07100 0350          AND     FP7000
+  669 07101 1347          TAD     FP4000
+  670 07102 7420          SNL                     /L=1 IF INS IS JMS OR JMP
+  671 07103 5321          JMP     CONT4           /NOT JMS OR JMP - GO ON
+  672 07104 7640          SZA CLA                 /JMS OR JMP - AC=0 IF INS IS JMS
+  673 07105 5314          JMP     CONT3A          /NOT JMS - GO ON
+  674 07106 1040          TAD     ADDR            /JMS - EMULATE JMS
+  675 07107 3027          DCA     CAD
+  676 07110 1035          TAD     CONT
+  677 07111 4056          CALL
+  678 07112 6442          SETCAD                  /SET RETURN ADDRESS
+  679 07113 2040          ISZ     ADDR            /POINT ADDR AT SUBROUTINE BODY
+  680 07114 1040  CONT3A, TAD     ADDR            /GET JUMP DESTINATION
+  681 07115 3025          DCA     SCHAR           /AND SET IT
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 13
+
+
+  682 07116 1335          TAD     PIFSET          /START RAM PROG EXECUTION
+  683 07117 3043          DCA     GDADR           /FROM IFSET
+  684 07120 5740          JMP I   PCNT5           /GO TO EXECUTE RAM PROG
+  685             /HANDLE AND, TAD, DCA, ISZ INSTRUCTIONS
+  686 07121 7100  CONT4,  CLL
+  687 07122 1037          TAD     INS             /GET INS
+  688 07123 0350          AND     FP7000          /ISOLATE OPCODE
+  689 07124 1337          TAD     IADDR
+  690 07125 3067          DCA     NEWINS          /SET NEWINS = OPCODE I ADDR
+  691 07126 1041          TAD     DFI
+  692 07127 1341          TAD     CDFO
+  693 07130 3066          DCA     DFSET1          /SET DFSET1 = CDF DFI
+  694 07131 1336          TAD     PDFST1          /SET RAM PROG EXECUTION
+  695 07132 3043          DCA     GDADR           /TO BEGIN FROM DFSET1
+  696 07133 5740          JMP I   PCNT5           /GO TO EXECUTE RAM PROG
+  697             
+  698             / *** CONSTANTS ***
+  699 07134 0067  PNWINS, NEWINS
+  700 07135 0072  PIFSET, IFSET
+  701 07136 0066  PDFST1, DFSET1
+  702 07137 4040  IADDR,  4000+ADDR              /INDIRECT ACCESS TO ADDR
+  703 07140 7400  PCNT5,  CONT5
+  704 07141 6201  CDFO,   CDF
+  705 07142 7770  FM10,   -10
+  706 07143 0177  FP177,  177
+  707 07144 0200  FP200,  200
+  708 07145 0400  FP400,  400
+  709 07146 2000  FP2000, 2000
+  710 07147 4000  FP4000, 4000
+  711 07150 7000  FP7000, 7000
+  712 07151 7600  FP7600, 7600
+  713 07152 7770  FP7770, 7770
+  714             
+  715             
+  716             
+  717             
+  718             /ODT-F VERSION 3 TAPE 7
+  719             
+  720             
+  721             / ***** BREAKPOINT/CONTINUE ROUTINES - CONTINUED *****
+  722             
+  723             / ***** SIXTH ROM PAGE *****
+  724       7200  *START+1200
+  725             / G HANDLER
+  726             /GO TO A SPECIFIED LOCATION
+  727 07200 1031  GDO,    TAD     OCADF
+  728 07201 3030          DCA     CADF
+  729 07202 4056          CALL;   CRLF          /TYPE CR,LF
+      07203 6400
+  730 07204 7040          CMA                   /SET CONTINUE COUNT TO ZERO
+  731 07205 3044          DCA     NCONT
+  732 07206 1024          TAD     WORD          /SET ADDR TO CONTINUE PROGRAM
+  733 07207 3025          DCA     SCHAR         / EXECUTION FROM
+  734 07210 1030          TAD     CADF          /SET FIELD TO CONTINUE PROGRAM
+  735 07211 3036          DCA     IFSAVE        / EXECUTION FROM
+  736 07212 1365          TAD     PIFSTA        /SET RAM PROGRAM EXECUTION TO
+  737 07213 3043          DCA     GDADR         / BEGIN AT IFSET
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 14
+
+
+  738 07214 5767          JMP I   PCONT5         /GO TO EXECUTE RAM PROGRAM
+  739             / B HANDLER
+  740             /SET BREAKPOINT AT A SPECIFIED LOCATION
+  741 07215 1031  BDO,    TAD     OCADF
+  742 07216 3030          DCA     CADF
+  743 07217 4056          CALL
+  744 07220 6400          CRLF                  /TYPE CR,LF
+  745 07221 4056          CALL
+  746 07222 6423          NTYPED                /SEE IF VALUE SPECIFIED
+  747 07223 5231          JMP     BDO1          /VALUE SPECIFIED - GO ON
+  748 07224 1024          TAD     WORD          /SET BREAKPOINT ADDRESS
+  749 07225 3033          DCA     TRAD
+  750 07226 1030          TAD     CADF          /AND FIELD
+  751 07227 3034          DCA     TRADF
+  752 07230 5770          JMP I   PREAD         /GET NEXT COMMAND
+  753 07231 1371  BDO1,   TAD     ODTLOC        /NO VALUE SPECIFIED -
+  754 07232 3033          DCA     TRAD          / CLEAR BREAKPOINT BY SETTING
+  755 07233 1000          TAD     FIA           / IT WITHIN ODT-F
+  756 07234 3034          DCA     TRADF        
+  757 07235 5770          JMP I   PREAD         /GET NEW COMMAND
+  758             /BREAKPOINT RETURN
+  759             /ENTRY TO ODT UPON ENCOUNTERING BREAKPOINT
+  760             /SAVE STUFF THEN GO TO COMMAND SCANNER
+  761 07236 3047  BKPT,   DCA     ACSAVE        /SAVE AC
+  762 07237 7004          RAL                   /SAVE LINK
+  763 07240 3050          DCA     LSAVE
+  764 07241 7701          7701    /ACL                   /SAVE MQ
+  765 07242 3051          DCA     MQSAVE
+  766 07243 6214          RDF                   /SAVE PROGRAM DATA FIELD
+  767 07244 3052          DCA     DFSAVE
+  768 07245 6201          CDF     FIA           /SET ODT-F DATA FIELD
+  769 07246 1034          TAD     TRADF         /SAVE PROGRAM INSTRUCTION FIELD
+  770 07247 3036          DCA     IFSAVE
+  771 07250 1033          TAD     TRAD          /AND BREAKPOINT LOCATION
+  772 07251 3035          DCA     CONT          /FOR CONTINUE
+  773 07252 1033          TAD     TRAD          /RESTORE BREAKPOINT LOCATION
+  774 07253 3027          DCA     CAD           / CONTENTS
+  775 07254 1034          TAD     TRADF
+  776 07255 3030          DCA     CADF
+  777 07256 1045          TAD     KEEP
+  778 07257 4056          CALL
+  779 07260 6442          SETCAD
+  780 07261 1030          TAD     CADF          /INITIALIZE OCADF
+  781 07262 3031          DCA     OCADF
+  782 07263 2044          ISZ     NCONT         /CONTINUE COUNT OVER?
+  783 07264 5766          JMP I   PCONT0        /NO - CONTINUE
+  784 07265 4056          CALL                  /TYPE OUT BKPT FIELD
+  785 07266 7347          PFIELD
+  786 07267 1033          TAD     TRAD          /AND LOCATION
+  787 07270 4056          CALL
+  788 07271 6076          PNUM
+  789 07272 1361          TAD     AP250         /TYPE "."
+  790 07273 4056          CALL
+  791 07274 6071          TYPE
+  792 07275 1047          TAD     ACSAVE        /TYPE OUT AC
+  793 07276 4056          CALL
+  794 07277 6076          PNUM
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 15
+
+
+  795 07300 4056          CALL                  /TYPE CR,LF
+  796 07301 6400          CRLF
+  797 07302 5770          JMP I   PREAD         /GET NEXT COMMAND
+  798             
+  799             / ***** WORD SEARCH ROUTINE *****
+  800             / W HANDLER
+  801             /SEARCH BETWEEN LIMLO AND LIMHI FOR WORDS THAT
+  802             /MATCH SPECIFIED NUMBER IN MASKED BITS
+  803 07303 1031  WDO,    TAD     OCADF
+  804 07304 3030          DCA     CADF
+  805 07305 4056          CALL                  /TYPE CR,LF
+  806 07306 6400          CRLF
+  807 07307 1024          TAD     WORD          /MASK SPECIFIED NUMBER
+  808 07310 0053          AND     MASK
+  809 07311 3024          DCA     WORD
+  810 07312 1054          TAD     LIMLO         /INITIALIZE CAD AS MEMORY
+  811 07313 3027          DCA     CAD           / POINTER FOR SEARCH
+  812 07314 4056  WDO1,   CALL                  /GET MEMORY WORD
+  813 07315 6431          GETCAD
+  814 07316 0053          AND     MASK          /MASK IT
+  815 07317 7041          CIA                   /COMPARE TO WORD
+  816 07320 1024          TAD     WORD
+  817 07321 7640          SZA CLA               /EQUAL?
+  818 07322 5337          JMP     WDO2          /NO - GET NEXT
+  819 07323 1027          TAD     CAD           /YES - PRINT LOC
+  820 07324 4056          CALL
+  821 07325 6076          PNUM
+  822 07326 1363          TAD     AP257         /PRINT "/"
+  823 07327 4056          CALL
+  824 07330 6071          TYPE
+  825 07331 4056          CALL                  /PRINT CONTENTS
+  826 07332 6431          GETCAD
+  827 07333 4056          CALL
+  828 07334 6076          PNUM
+  829 07335 4056          CALL                  /TYPE CR,LF
+  830 07336 6400          CRLF
+  831 07337 1027  WDO2,   TAD     CAD           /GET LOC
+  832 07340 2027          ISZ     CAD           /POINT AT NEXT LOC
+  833 07341 7000          NOP                   /IN CASE ISZ SKIPS
+  834 07342 7041          CIA                   /COMPARE LOC WITH LIMHI
+  835 07343 1055          TAD     LIMHI
+  836 07344 7640          SZA CLA               /LIMHI REACHED?
+  837 07345 5314          JMP     WDO1          /NO - REPEAT LOOP
+  838 07346 5770          JMP I   PREAD         /YES - GET NEXT COMMAND
+  839             
+  840             / ***** PRINT FIELD SUBROUTINE *****
+  841             /SUBROUTINE TO PRINT FIELD
+  842             /PRINT FIELD SPECIFIED BY CADF FOLLOWED BY "."
+  843 07347 1030  PFIELD, TAD     CADF          /GET FIELD
+  844 07350 7110          CLL RAR               /PUT IT IN BITS 9-11
+  845 07351 7012          RTR
+  846 07352 1364          TAD     AP260         /ADD IN ASCII FOR NUMBER
+  847 07353 4056          CALL                  /TYPE IT OUT
+  848 07354 6071          TYPE
+  849 07355 1361          TAD     AP250         /TYPE "."
+  850 07356 4056          CALL
+  851 07357 6071          TYPE
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 16
+
+
+  852 07360 5461          RETURN                /RETURN
+  853             
+  854             / *** CONSTANTS ***
+  855 07361 0250  AP250,   250
+  856 07362 0256  AP256,   256
+  857 07363 0257  AP257,   257
+  858 07364 0260  AP260,   260
+  859 07365 0072  PIFSTA,  IFSET
+  860 07366 7007  PCONT0,  CONT0
+  861 07367 7400  PCONT5,  CONT5
+  862 07370 6200  PREAD,   READ
+  863 07371 0020  ODTLOC,  20        /ANY UNEXECUTED LOC IN ODT-F
+  864             
+  865             
+  866             
+  867             
+  868             /ODT-F VERSION 3 TAPE 8
+  869             
+  870             
+  871             / ***** SEVENTH ROM PAGE *****
+  872       7400  *START+1400
+  873             
+  874             / ***** BREAKPOINT/CONTINUE ROUTINES - CONTINUED *****
+  875             /RESTORE CONDITIONS OF PROGRAM TO BE DEBUGGED AND
+  876             /EXECUTE RAM PROGRAM
+  877             /RAM PROGRAM RETURNS TO PROGRAM BEING DEBUGGED.
+  878 07400 7200  CONT5,  CLA
+  879 07401 1033          TAD     TRAD          /SET CADF.CAD = TRADF,TRAD
+  880 07402 3027          DCA     CAD
+  881 07403 1034          TAD     TRADF
+  882 07404 3030          DCA     CADF
+  883 07405 4056          CALL                  /GET BREAKPOINT CONTENTS
+  884 07406 6431          GETCAD
+  885 07407 3045          DCA     KEEP          /AND SAVE THEM IN KEEP
+  886 07410 1247          TAD     TRAP          /PUT TRAP INSTRUCTION
+  887 07411 4056          CALL
+  888 07412 6442          SETCAD                /INTO BREAKPOINT LOCATION
+  889 07413 1250          TAD     ZPAT0         /POINT CAD AT BKPT LINKAGE
+  890 07414 3027          DCA     CAD           / LOCATIONS
+  891 07415 1243          TAD     TRAP1         /SET BREAKPOINT LINKAGE LOCATIONS
+  892 07416 4056          CALL
+  893 07417 6442          SETCAD
+  894 07420 2027          ISZ     CAD
+  895 07421 1244          TAD     TRAP2
+  896 07422 4056          CALL
+  897 07423 6442          SETCAD
+  898 07424 1036          TAD     IFSAVE        /SET IFSET = CIF IFSAVE
+  899 07425 1245          TAD     PBCIF
+  900 07426 3072          DCA     IFSET
+  901 07427 1052          TAD     DFSAVE        /SET DFSET = CDF DFSAVE
+  902 07430 1246          TAD     PBCDF
+  903 07431 3073          DCA     DFSET
+  904 07432 1025          TAD     SCHAR         /SET JUMP ADDRESS
+  905 07433 3042          DCA     JADR
+  906 07434 1051          TAD     MQSAVE        /RESTORE MQ
+  907 07435 7421          MQL
+  908 07436 1050          TAD     LSAVE         /RESTORE LINK
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 17
+
+
+  909 07437 7010          RAR
+  910 07440 7200          CLA                   /RESTORE AC
+  911 07441 1047          TAD     ACSAVE
+  912 07442 5443          JMP I   GDADR         /GO TO EXECUTE RAM PROGRAM
+  913             
+  914             / *** CONSTANTS ***
+  915 07443 6202  TRAP1,  CIF FIA
+  916 07444 5064  TRAP2,  JMP ZPAT1
+  917 07445 6202  PBCIF,  CIF
+  918 07446 6201  PBCDF,  CDF
+  919 07447 5005  TRAP,   JMP ZPAT
+  920 07450 0005  ZPAT0,  ZPAT
+  921             
+  922             / ***** PUNCH ROUTINES *****
+  923             / ; HANDLER
+  924             /SET LOWER LIMIT OF PUNCH COMMAND
+  925 07451 1024  SEMIDO, TAD     WORD
+  926 07452 3027          DCA     CAD          /SAVE LOWER LIMIT IN CAD
+  927 07453 5760          JMP I   PBREAD        /GET NEXT COMMAND
+  928             / Q HANDLER
+  929             /PUNCH FIELD
+  930 07454 1031  QDO,    TAD     OCADF
+  931 07455 3030          DCA     CADF
+  932 07456 7602          CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+  933 07457 1030          TAD     CADF         /GET FIELD
+  934 07460 1357          TAD     BP300        /FLAG AS FIELD SPEC
+  935 07461 4056          CALL                 /PUNCH AND ACCUMULATE CHECKSUM
+  936 07462 6071          TYPE
+  937 07463 5760          JMP I   PBREAD       /GET NEXT COMMAND
+  938             / E,T HANDLERS
+  939             /PUNCH CHECKSUM AND TRAILER
+  940 07464 7602  EDO,    CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+  941 07465 1046          TAD     CHKSUM       /GET CHECKSUM
+  942 07466 7100          CLL
+  943 07467 4056          CALL                 /PUNCH IT
+  944 07470 7526          PUNCH
+  945 07471 1353  TDO,    TAD     RM100        /INIT COUNT
+  946 07472 3020          DCA     TEMP
+  947 07473 1356  TDO1,   TAD     BP200        /PUNCH A 1 IN CHANNEL 8
+  948 07474 4056          CALL
+  949 07475 6071          TYPE
+  950 07476 2020          ISZ     TEMP         /COUNT OVER
+  951 07477 5273          JMP     TDO1         /NO - REPEAT
+  952 07500 3046          DCA     CHKSUM       /YES - REINITIALIZE CHECKSUM
+  953 07501 5760          JMP I   PBREAD       /GET NEXT COMMAND
+  954             / P HANDLER
+  955             /PUNCH OUT MEMORY IN BIN FORMAT
+  956             /LOWER LIMIT IN CAD, UPPER LIMIT IN WORD
+  957 07502 1031  PDO,    TAD     OCADF
+  958 07503 3030          DCA     CADF
+  959 07504 7602          CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+  960 07505 1027          TAD     CAD          /GET STARTING ADDRESS
+  961 07506 7120          STL                  /PUNCH IT - FLAG AS ADDRESS
+  962 07507 4056          CALL
+  963 07510 7526          PUNCH
+  964 07511 4056  PDO1,   CALL                 /GET CONTENTS OF LOC
+  965 07512 6431          GETCAD
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 18
+
+
+  966 07513 7100          CLL                  /PUNCH IT
+  967 07514 4056          CALL
+  968 07515 7526          PUNCH
+  969 07516 1027          TAD     CAD          /COMPARE CURRENT LOC
+  970 07517 7041          CIA
+  971 07520 1024          TAD     WORD         /AND HIGH LIMIT
+  972 07521 7650          SNA CLA              /EQUAL?
+  973 07522 5760          JMP I   PBREAD       /YES - GET NEXT COMMAND
+  974 07523 2027          ISZ     CAD          /NO - POINT AT NEXT LOCATION
+  975 07524 5311          JMP     PDO1         /CONTINUE LOOP
+  976 07525 5303          JMP     PDO+1       /GO AROUND TOP OF MEMORY -
+  977                                          / PUNCH NEW ORIGIN
+  978             /SUBROUTINE TO PUNCH A NUMBER
+  979             /PUNCH NUMBER IN AC IN BIN FORMAT
+  980             /SET CHANNEL 7 (TO FLAG AN ADDRESS) IF LINK IS SET
+  981 07526 3020  PUNCH,  DCA     TEMP         /SAVE NUMBER
+  982 07527 1020          TAD     TEMP         /GET HIGH HALF OF NUMBER
+  983 07530 7012          RTR
+  984 07531 6005          RTF
+  985 07532 7012          RTR
+  986 07533 0355          AND     BP177        /ISOLATE NUMBER AND LINK
+  987 07534 4056          CALL
+  988 07535 7543          PUNCH1               /OUTPUT IT
+  989 07536 1020          TAD     TEMP         /GET LOW HALF OF NUMBER
+  990 07537 0354          AND     BP77
+  991 07540 4056          CALL
+  992 07541 7543          PUNCH1               /OUTPUT IT
+  993 07542 5461          RETURN              /RETURN
+  994             /SUBROUTINE TO PUNCH AC AND ACCUMULATE CHECKSUM
+  995 07543 3021  PUNCH1, DCA     TEMP2        /SAVE NUMBER
+  996 07544 1046          TAD     CHKSUM       /ADD IT TO CHECKSUM
+  997 07545 1021          TAD     TEMP2
+  998 07546 3046          DCA     CHKSUM
+  999 07547 1021          TAD     TEMP2        /TYPE IT OUT
+ 1000 07550 4056          CALL
+ 1001 07551 6071          TYPE
+ 1002 07552 5461          RETURN              /RETURN
+ 1003             
+ 1004             / *** CONSTANTS ***
+ 1005 07553 7700  RM100,  -100
+ 1006 07554 0077  BP77,   77
+ 1007 07555 0177  BP177,  177
+ 1008 07556 0200  BP200,  200
+ 1009 07557 0300  BP300,  300
+ 1010 07560 6200  PBREAD, READ
+ 1011             
+ 1012             / ***** BRANCH TO BEGINNING *****
+ 1013             
+ 1014       7776  *7776
+ 1015 07776 6000          INIT
+ 1016 07777 5776          JMP I .-1
+ 1017             
+
+      No detected errors
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 19
+                                                                    Symbol Table
+
+    1  ACSAVE  0047   FP7770 07152   RAM2   06043   TYPE   06071 
+    2  ACTEMP  0063   GDADR   0043   RAM3   06044   UADC1  06712 
+    3  ADD    06727   GDO    07200   READ   06200   UADO   06670 
+    4  ADDR    0040   GETCAD 06431   READ1  06204   WCRA    6345 
+    5  ADDR1  06737   GETCD1 06437   READ2  06235   WCRB    6355 
+    6  ADDR2  06740   IADDR  07137   READ3  06240   WDO    07303 
+    7  ADDR4  06741   IFSAVE  0036   RETRN1  0061   WDO1   07314 
+    8  AP250  07361   IFSET   0072   RETURN  5461   WDO2   07337 
+    9  AP256  07362   INIT   06000   RM100  07553   WORD    0024 
+   10  AP257  07363   INS     0037   RUART   6340   WUART   6341 
+   11  AP260  07364   JADR    0042   SCHAR   0025   ZPAT    0005 
+   12  BADO   06715   K0060  06047   SEMIDO 07451   ZPAT0  07450 
+   13  BDO    07215   K0377  06336   SETCAD 06442   ZPAT1   0064 
+   14  BDO1   07231   KEEP    0045   SETCD1 06451 
+   15  BKPT   07236   LFDO   06625   SHUT    0032 
+   16  BLIST  06256   LFDO1  06645   SKPDR   6342 
+   17  BP177  07555   LIMHI   0055   SKPTBR  6343 
+   18  BP200  07556   LIMLO   0054   SLDO   06601 
+   19  BP300  07557   LSAVE   0050   SLDO1  06610 
+   20  BP77   07554   LTABL  06257   SM270  06332 
+   21  CAD     0027   M4     06123   SM5    06333 
+   22  CADF    0030   MASK    0053   SP10   06334 
+   23  CALL    4056   MDO    06730   SP177  06742 
+   24  CALL1   0056   MQSAVE  0051   SP200  06743 
+   25  CDFO   07141   NCONT   0044   SP215  06744 
+   26  CDO    07000   NEWINS  0067   SP257  06745 
+   27  CHKSUM  0046   NTYPED 06423   SP260  06746 
+   28  CLOSE  06411   OCADF   0031   SP277  06335 
+   29  COMM   06600   ODTLOC 07371   SP400  06747 
+   30  CONT    0035   P240   06125   SP6201 06750 
+   31  CONT0  07007   P260   06126   SP7600 06751 
+   32  CONT1  07033   P7     06124   SPNTER  0026 
+   33  CONT2  07047   PBCDF  07446   STACK   0062 
+   34  CONT2A 07073   PBCIF  07445   STACK1  0074 
+   35  CONT3  07076   PBREAD 07560   STACKI 06041 
+   36  CONT3A 07114   PCNT5  07140   START   6000 
+   37  CONT4  07121   PCONT0 07366   SUB1   06036 
+   38  CONT5  07400   PCONT5 07367   SUB2   06037 
+   39  CRDO   06616   PCREAD 06035   SUB3   06040 
+   40  CRLF   06400   PDFST1 07136   TABLE1 06260 
+   41  DFI     0041   PDO    07502   TABLE2 06302 
+   42  DFSAVE  0052   PDO1   07511   TDO    07471 
+   43  DFSET   0073   PFIELD 07347   TDO1   07473 
+   44  DFSET1  0066   PGTCD1 06461   TEMP    0020 
+   45  DOTDO  06654   PIFSET 07135   TEMP2   0021 
+   46  EDO    07464   PIFSTA 07365   TM5    06455 
+   47  ERROR  06323   PNUM   06076   TOTE    0023 
+   48  FI      0000   PNUM2  06103   TP212  06456 
+   49  FIA     0000   PNWINS 07134   TP215  06457 
+   50  FM10   07142   POPJ   06061   TP6201 06460 
+   51  FP177  07143   PREAD  07370   TRAD    0033 
+   52  FP200  07144   PSTCD1 06462   TRADF   0034 
+   53  FP2000 07146   PUNCH  07526   TRAP   07447 
+   54  FP400  07145   PUNCH1 07543   TRAP1  07443 
+   55  FP4000 07147   PUSHJ  06050   TRAP2  07444 
+   56  FP7000 07150   QDO    07454   TRAP3  06045 
+   57  FP7600 07151   RAM1   06042   TRAP4  06046 
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 20
+                                                                 Cross Reference
+
+    1 A     57  ACSAVE      570    570    761    792    911
+    2 A     74  ACTEMP      168    175    179    186
+    3 A    562  ADD         336    336
+    4 A     49  ADDR        629    637    638    648    651    664    674    679
+    5                       680    702
+    6 A    570  ADDR1       562
+    7 A    571  ADDR2       563
+    8 A    572  ADDR4       567
+    9 A    855  AP250       789    849
+   10 A    856  AP256   
+   11 A    857  AP257       822
+   12 A    858  AP260       846
+   13 A    550  BADO        338    338
+   14 A    741  BDO         340    340
+   15 A    753  BDO1        747
+   16 A    761  BKPT        150    150
+   17 A    306  BLIST       284
+   18 A   1007  BP177       986
+   19 A   1008  BP200       947
+   20 A   1009  BP300       934
+   21 A   1006  BP77        990
+   22 A     40  CAD         419    433    466    492    503    543    546    556
+   23                       564    606    649    675    774    811    819    831
+   24                       832    880    890    894    926    960    969    974
+   25 A     41  CADF        412    425    461    479    494    515    516    521
+   26                       535    558    565    568    597    608    728    734
+   27                       742    750    776    780    804    843    882    931
+   28                       933    958
+   29 A    162  CALL        136    136    211    211    218    218    255    255
+   30                       354    354    356    356    379    379    382    382
+   31                       393    393    398    398    462    462    469    469
+   32                       471    471    476    476    480    480    485    485
+   33                       488    488    490    490    499    499    504    504
+   34                       507    507    527    527    529    529    531    531
+   35                       550    550    552    552    554    554    598    598
+   36                       609    609    656    656    659    659    662    662
+   37                       677    677    729    729    743    743    745    745
+   38                       778    778    784    784    787    787    790    790
+   39                       793    793    795    795    805    805    812    812
+   40                       820    820    823    823    825    825    827    827
+   41                       829    829    847    847    850    850    883    883
+   42                       887    887    892    892    896    896    935    935
+   43                       943    943    948    948    962    962    964    964
+   44                       967    967    987    987    991    991   1000   1000
+   45 A     71  CALL1       112    114    142    162    170    173    174    176
+   46                       181    187
+   47 A    704  CDFO        692
+   48 A    596  CDO         342    342
+   49 A     55  CHKSUM      941    952    996    998
+   50 A    389  CLOSE       477    477    486    486    528    528    551    551
+   51 A    456  COMM        473    482    520    523
+   52 A     46  CONT        605    612    613    635    676    772
+   53 A    605  CONT0       860    860
+   54 A    627  CONT1       619
+   55 A    640  CONT2       633
+   56 A    662  CONT2A      655
+   57 A    666  CONT3       645
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 21
+                                                                 Cross Reference
+
+   58 A    680  CONT3A      673
+   59 A    686  CONT4       671
+   60 A    878  CONT5       703    703    861    861
+   61 A    476  CRDO        332    332
+   62 A    378  CRLF        137    137    357    357    481    481    530    530
+   63                       553    553    598    598    729    729    744    744
+   64                       796    796    806    806    830    830
+   65 A     50  DFI         641    647    691
+   66 A     60  DFSAVE      130    518    522    646    767    901
+   67 A     96  DFSET       124    414    417    427    430    903
+   68 A     93  DFSET1      693    701    701
+   69 A    512  DOTDO       335    335
+   70 A    940  EDO         345    345
+   71 A    352  ERROR       278    291
+   72 A     20  FI      
+   73 A     21  FIA         420    434    572    572    755    768    915
+   74 A    705  FM10        653
+   75 A    706  FP177       628
+   76 A    707  FP200       631
+   77 A    709  FP2000      617
+   78 A    708  FP400       643
+   79 A    710  FP4000      669
+   80 A    711  FP7000      668    688
+   81 A    712  FP7600      636
+   82 A    713  FP7770      652
+   83 A     52  GDADR       623    683    695    737    912
+   84 A    727  GDO         341    341
+   85 A    412  GETCAD      470    470    532    532    555    555    610    610
+   86                       657    657    663    663    813    813    826    826
+   87                       884    884    965    965
+   88 A    419  GETCD1      442    442
+   89 A    702  IADDR       689
+   90 A     47  IFSAVE      607    640    735    770    898
+   91 A     95  IFSET       700    700    859    859    900
+   92 A    110  INIT       1015   1015
+   93 A     48  INS         611    615    620    627    630    642    666    687
+   94 A     51  JADR        147    148    416    429    905
+   95 A    151  K0060       133
+   96 A    365  K0377       251
+   97 A     54  KEEP        777    885
+   98 A    485  LFDO        333    333
+   99 A    503  LFDO1       498    547    559
+  100 A     63  LIMHI       835
+  101 A     62  LIMLO       810
+  102 A     58  LSAVE       763    908
+  103 A    307  LTABL       301
+  104 A    222  M4          200
+  105 A     61  MASK        570    571    571    808    814
+  106 A    563  MDO         337    337
+  107 A     59  MQSAVE      765    906
+  108 A     53  NCONT       601    731    782
+  109 A     94  NEWINS      120    122    621    690    699    699
+  110 A    404  NTYPED      394    394    463    463    746    746
+  111 A     42  OCADF       460    478    496    517    534    557    566    596
+  112                       727    741    781    803    930    957
+  113 A    863  ODTLOC      753
+  114 A    224  P240        217
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 22
+                                                                 Cross Reference
+
+  115 A    225  P260        210
+  116 A    223  P7          209
+  117 A    918  PBCDF       902
+  118 A    917  PBCIF       899
+  119 A   1010  PBREAD      927    937    953    973
+  120 A    703  PCNT5       624    684    696
+  121 A    860  PCONT0      783
+  122 A    861  PCONT5      738
+  123 A    141  PCREAD      138
+  124 A    701  PDFST1      694
+  125 A    957  PDO         344    344    976
+  126 A    964  PDO1        975
+  127 A    843  PFIELD      500    500    785    785
+  128 A    442  PGTCD1      415
+  129 A    700  PIFSET      682
+  130 A    859  PIFSTA      736
+  131 A    199  PNUM        472    472    505    505    788    788    794    794
+  132                       821    821    828    828
+  133 A    205  PNUM2       214
+  134 A    699  PNWINS      622
+  135 A    179  POPJ        144    144
+  136 A    862  PREAD       752    757    797    838
+  137 A    443  PSTCD1      428
+  138 A    981  PUNCH       944    944    963    963    968    968
+  139 A    995  PUNCH1      988    988    992    992
+  140 A    168  PUSHJ       143    143
+  141 A    930  QDO         347    347
+  142 A    146  RAM1        119
+  143 A    147  RAM2        121
+  144 A    148  RAM3        123
+  145 A    242  READ        141    141    358    456    456    862    862   1010
+  146                      1010
+  147 A    247  READ1       277
+  148 A    283  READ2       263    267
+  149 A    287  READ3       296
+  150 A     72  RETRN1      116    163
+  151 A    163  RETURN      196    196    219    219    386    386    391    391
+  152                       395    395    400    400    409    409    421    421
+  153                       435    435    852    852    993    993   1002   1002
+  154 A   1005  RM100       945
+  155 A     26  RUART       250    250
+  156 A     38  SCHAR       252    254    259    293    614    681    733    904
+  157 A    925  SEMIDO      348    348
+  158 A    424  SETCAD      399    399    660    660    678    678    779    779
+  159                       888    888    893    893    897    897
+  160 A    432  SETCD1      443    443
+  161 A     43  SHUT        385    389    468
+  162 A     28  SKPDR       247    247
+  163 A     29  SKPTBR      193    193
+  164 A    460  SLDO        334    334
+  165 A    468  SLDO1       464    509    569
+  166 A    361  SM270       260
+  167 A    362  SM5         244
+  168 A    363  SP10        264
+  169 A    575  SP177       537
+  170 A    576  SP200       540
+  171 A    577  SP215       487
+
+      /ODT-F  VERSION 3  TAPE 1                                          Page 23
+                                                                 Cross Reference
+
+  172 A    578  SP257       506
+  173 A    579  SP260   
+  174 A    364  SP277       353
+  175 A    580  SP400   
+  176 A    581  SP6201  
+  177 A    582  SP7600      544
+  178 A     39  SPNTER      285    287    288    298
+  179 A     73  STACK       118    169    172    180    183    185    408
+  180 A     98  STACK1      145    145
+  181 A    145  STACKI      117
+  182 A     24  START       107    234    374    454    593    724    872
+  183 A    142  SUB1        111
+  184 A    143  SUB2        113
+  185 A    144  SUB3        115
+  186 A    314  TABLE1      306    306    307
+  187 A    332  TABLE2      307    307
+  188 A    945  TDO         346    346
+  189 A    947  TDO1        951
+  190 A     34  TEMP        199    202    207    208    212    269    273    302
+  191                       303    304    305    424    432    533    536    539
+  192                       946    950    981    982    989
+  193 A     35  TEMP2       538    545    995    997    999
+  194 A    438  TM5         406
+  195 A     36  TOTE        201    213    245    276    404
+  196 A    439  TP212       381
+  197 A    440  TP215       378
+  198 A    441  TP6201      413    426
+  199 A     44  TRAD        749    754    771    773    786    879
+  200 A     45  TRADF       751    756    769    775    881
+  201 A    919  TRAP        886
+  202 A    915  TRAP1       891
+  203 A    916  TRAP2       895
+  204 A    149  TRAP3       125
+  205 A    150  TRAP4       127
+  206 A    192  TYPE        211    211    218    218    256    256    355    355
+  207                       380    380    383    383    489    489    491    491
+  208                       508    508    791    791    824    824    848    848
+  209                       851    851    936    936    949    949   1001   1001
+  210 A    545  UADC1       542
+  211 A    527  UADO        339    339
+  212 A     30  WCRA        131    131
+  213 A     31  WCRB        134    134
+  214 A    803  WDO         343    343
+  215 A    812  WDO1        837
+  216 A    831  WDO2        818
+  217 A     37  WORD        243    270    274    397    465    512    599    732
+  218                       748    807    809    816    925    971
+  219 A     27  WUART       192    192
+  220 A     22  ZPAT        919    920    920
+  221 A    920  ZPAT0       889
+  222 A     82  ZPAT1       126    128    149    916

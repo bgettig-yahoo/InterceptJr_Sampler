@@ -1,0 +1,1016 @@
+/ODT-F  VERSION 3  TAPE 1
+
+/ODT-F
+/OCTAL DEBUGGING TECHNIQUE PROGRAM
+/WITH CAPACITY FOR HANDLING FIELDS
+/AND BROKEN INTO ROM AND RAM SECTIONS
+
+/COMMANDS ARE THE SAME AS THOSE IN DEC ODT PLUS
+/ N.  -- SET CURRENT FIELD TO FIELD N
+/         (CURRENT FIELD IS SAME AS INSTRUCTION FIELD)
+/ C   -- PUNCH CURRENT FIELD IN ODT FORMAT
+/ ,,         -- OPENS A REGISTER EQUIVALENT TO MQ
+/ ,,,          -- OPENS A REGISTER CONTAINING DATA FIELD
+/THESE COMMANDS HAVE NO EFFECT (OR PRODUCE HARMLESS GARBAGE) ON
+/THE INDLOC SYSTEM AND OTHER SYSTEMS WHERE MULTIPLE FIELD HARDWARE
+/HAS NOT BEEN IMPLEMENTED.
+
+
+/ ***** DEFINITIONS *****
+FI=0           /FIELD ODT-F IS IN
+FIA=00         /FIELD ODT-F IS IN, IN BITS 6-8
+ZPAT=5         /FIRST ADDRESS FOR TWO WORDS OF BREAKPOINT
+               /LINKAGE IN FIELD OF PROGRAM TO BE DEBUGGED
+START=6000     /STARTING LOCATION FOR ODT-F
+/ I/O INSTRUCTIONS
+RUART=6340     /READ UART DATA
+WUART=6341     /WRITE UART
+SKPDR=6342     /SKP IF DATA RECD
+SKPTBR=6343    /SKP IF XMT RDY
+WCRA=6345      /WRITE TO CONTROL REGISTER A
+WCRB=6355      /WRITE TO CONTROL REGISTER B
+/THE FOLLOWING DEFINE LOCATIONS OF VARIABLES
+/ALL VARIABLES ARE IN PAGE 0
+TEMP=20        /TEMPORARY STORAGE
+TEMP2=21       /MORE TEMPORARY STORAGE
+TOTE=23        /DIGIT COUNT
+WORD=24        /NUMBER READ BY COMMAND SCANNER
+SCHAR=25       /CHAR INPUT BY COMMAND SCANNER
+SPNTER=26      /POINTER INTO COMMAND TABLE
+CAD=27         /CURRENT ADDRESS
+CADF=30       /CURRENT FIELD
+OCADF=31       /OLD CADF VALUE
+SHUT=32        /OPEN-SHUT FLAG (-1=SHUT,0=OPEN)
+TRAD=33        /ADDRESS BREAKPOINT IS AT
+TRADF=34       /FIELD BREAKPOINT IS IN
+CONT=35        /ADDRESS TO CONTINUE FROM
+IFSAVE=36      /FIELD TO CONTINUE WITH
+INS=37         /INSTRUCTION TO BE SIMULATED
+ADDR=40        /EFFECTIVE ADDRESS OF INS
+DFI=41         /FIELD OF INS OPERAND
+JADR=42        /PLACE FOR RAM PROGRAM TO RETURN TO
+GDADR=43       /ENTRY POINT TO RAM PROGRAM
+NCONT=44       /NO OF TIMES TO CONTINUE PAST BKPT (ONES CMPLMNT)
+KEEP=45        /PLACE TO SAVE BREAKPOINT CONTENTS
+CHKSUM=46      /PAPER TAPE CHECKSUM
+/THE FOLLOWING LOCATIONS MAY BE EXAMINED BY ODT-F USERS
+ACSAVE=47      /SAVE AC
+LSAVE=50       /SAVE LINK
+MQSAVE=51        /SAVE MQ
+DFSAVE=52        /SAVE DATA FIELD
+MASK=53          /MASK FOR WORD SEARCH
+LIMLO=54         /LOWER BOUND FOR WORD SEARCH
+LIMHI=55         /UPPER BOUND FOR WORD SEARCH
+/THE SUBROUTINE LINKAGE LOCATIONS WILL LOOK LIKE
+/CALL1, 0        /LINKAGE TO PUSHJ ROUTINE
+/       JMP I .+1
+/       PUSHJ
+/RETRN1, POPJ    /LINKAGE TO POPJ ROUTINE
+/STACK, STACK1   /STACK POINTER
+/ACTEMP,0        /SAVE AC
+CALL1=56
+RETRN1=61
+STACK=62
+ACTEMP=63
+/THE BREAKPOINT RETURN LINKAGE LOCATIONS WILL LOOK LIKE
+/IN FIELD PROG TO DEBUG IS IN, AT ZPAT:
+/ZPAT,  CIF FIA
+/       JMP ZPAT1
+/IN FIELD FI:
+/ZPAT1, JMP I .+1
+/       BKPT
+ZPAT1=64
+/RAM PROGRAM LOCATIONS. THESE LOCATIONS ARE MODIFIED BY
+/GETCAD, SETCAD AND CDF ROUTINES AND THEN EXECUTED FOR
+/CHANGING FIELDS AND SIMULATING INSTRUCTION EXECUTION
+/DFSET1,0         /CDF INS FOR MEMORY REFERENCE
+/NEWINS,C         /INSTRUCTION TO SIMULATE
+/       SKP
+/       ISZ JADR    /SIMULATE SKIP
+/IFSET,C          /CIF INSTRUCTION
+/DFSET,0          /CDF INSTRUCTION
+/       JMP I JADR  /BACK TO ROM OR PROGRAM TO BE DEBUGGED
+DFSET1=66
+NEWINS=67
+IFSET=72
+DFSET=73
+/FIRST LOCATION OF RETURN ADDRESS STACK
+STACK1=74
+
+
+
+
+/ODT-F VERSION 3 TAPE 2
+
+
+/ ***** FIRST ROM PAGE
+*START
+
+/ ***** INITIALIZE ROUTINE *****
+INIT,  CLA
+       TAD SUB1             /INIT SUBROUTINE LINKAGE
+       DCA CALL1+1
+       TAD SUB2
+       DCA CALL1+2
+       TAD SUB3
+       DCA RETRN1
+       TAD STACKI
+       DCA STACK
+       TAD RAM1             /INIT RAM PROGRAM LOCATIONS
+       DCA NEWINS+1
+       TAD RAM2
+       DCA NEWINS+2
+       TAD RAM3
+       DCA DFSET+1
+       TAD TRAP3            /INIT BKPT JUMP LINKAGE
+       DCA ZPAT1
+       TAD TRAP4
+       DCA ZPAT1+1
+       CMA                  /SET DFSAVE TO "UNDEFINED" VALUE
+       DCA DFSAVE
+       WCRA                 /INIT I/O -- REG A <= 0000
+       CLA                  /REG B <= 0060
+       TAD K0060
+       WCRB
+       CLA
+       CALL                 /TYPE CR,LF
+       CRLF
+       JMP I PCREAD         /GO TO COMMAND SCANNER
+
+/ *** CONSTANTS
+PCREAD, READ
+SUB1,   JMP I CALL1+2
+SUB2,   PUSHJ
+SUB3,   POPJ
+STACKI, STACK1
+RAM1,   SKP
+RAM2,   ISZ JADR
+RAM3,   JMP I JADR
+TRAP3,  JMP I ZPAT1+1
+TRAP4,  BKPT
+K0060,  60
+
+/ ***** CALL AND RETURN ROUTINES *****
+/JMS WILL NOT WORK IN A ROM SINCE THE FIRST WORD OF THE
+/SUBROUTINE CANNOT BE WRITTEN WITH THE RETURN ADDRESS.
+/HENCE, A SUBROUTINE IS CALLED BY
+/        CALL
+/        <SUBROUTINE NAME>
+/AND RETURNED FROM BY
+/        RETURN
+/WHERE
+CALL=JMS CALL1               /CALL SUBROUTINE OPCODE
+RETURN=JMP I RETRN1          /RETURN FROM SUBROUTINE OPCODE
+/CALL THE FOLLOWING ROUTINES THROUGH THE SUBROUTINE
+/LINKAGE IN PAGE ZERO (SEE TAPE 1)
+/ROUTINE TO CALL A SUBROUTINE AND PUSH
+/RETURN ADDRESS ON STACK
+PUSHJ,  DCA     ACTEMP       /SAVE AC
+        ISZ     STACK        /UPDATE STACK PTR
+        TAD     CALL1        /GET USER RETURN ADDRESS
+        IAC                  /INCREMENT PAST ARGUMENT
+        DCA I   STACK        /PUT IT ON STACK
+        TAD I   CALL1        /GET USER ENTRY ADDRESS
+        DCA     CALL1        /PUT IT IN CALL
+        TAD     ACTEMP       /RESTORE AC
+        JMP I   CALL1        /GO TO USER ROUTINE
+/ROUTINE TO RETURN FROM A SUBROUTINE, POPPING RETURN ADDRESS
+/OFF STACK
+POPJ,   DCA     ACTEMP      /SAVE AC
+        TAD   I STACK       /GET RETURN ADDRESS
+        DCA     CALL1       /SAVE IT IN CALL1
+        CMA CML            /-1 IN AC, COMPLEMENT L
+        TAD     STACK      /DECREMENT STACK PTR
+        / (CARRY RESTORES L)
+        DCA     STACK      /RESTORE UPDATED STACK PTR.
+        TAD     ACTEMP     /RESTORE AC
+        JMP   I CALL1      /RETURN
+
+/ ***** PRINT SUBROUTINES *****
+/SUBROUTINE TO TYPE A CHARACTER
+/CHAR ASSUMED IN AC
+TYPE,   WUART              /WRITE UART
+        SKPTBR
+        JMP     .-1        /WAIT FOR XMT READY
+        CLA
+        RETURN            /RETURN
+/SUBROUTINE TO PRINT A NUMBER
+/PRINT CONTENTS OF AC IN OCTAL FOLLOWED BY A SPACE
+PNUM,   DCA     TEMP       /SAVE NUMBER
+        TAD     M4         /INITIALIZE COUNT OF DIGITS
+        DCA     TOTE       /PRINTED
+        TAD     TEMP       /GET BACK NUMBER
+        RAL                /FIRST SHIFT INTO LINK
+/LOOP 4 TIMES -- PRINT A DIGIT
+PNUM2,  RAL                /SHIFT AC,L THREE LEFT
+        RTL
+        DCA     TEMP       /SAVE NUMBER
+        TAD     TEMP       /GET IT BACK
+        AND     P7         /ISOLATE DIGIT
+        TAD     P260       /CONVERT TO ASCII
+        CALL;   TYPE        /TYPE IT OUT
+        TAD     TEMP       /GET BACK AC (NOTE L STILL SAME)
+        ISZ     TOTE       /FOURTH ITERATION?
+        JMP     PNUM2      /LOOP IF NOT.
+/PRINT A SPACE
+        CLA
+        TAD     P240       /GET ASCII CODE FOR SPACE
+        CALL; TYPE         /TYPE IT OUT
+        RETURN            /RETURN
+
+/ *** CONSTANTS
+M4,     -4
+P7,      7
+P240,   240
+P260,   260
+
+
+
+
+/ODT-F  VERSION 3  TAPE 3
+
+
+/ ***** SECOND ROM PAGE
+*START+200
+
+/ ***** COMMAND SCANNER *****
+/THE COMMAND SCANNER INPUTS A COMMAND OF THE FORM
+/((NUMBER))(CHAR)  (WHERE THE NUMBER IS OPTIONAL).
+/IT STORES THE NUMBER IN "WORD" AND JUMPS TO THE
+/ROUTINE ASSOCIATED WITH THE CHARACTER.
+/INITIALIZE NUMBER SCANNER
+READ,   CLA
+        DCA     WORD       /SET WORD TO ZERO
+        TAD     SM5
+        DCA     TOTE       /SET TOTE TO -5
+/INPUT A CHAR
+READ1,  SKPDR
+        JMP     .-1        /WAIT FOR DATA READY
+        CLA
+        RUART             /(AC(4-11) <= UART)
+        AND     K0377     /STRIP BITS 0-3
+        DCA     SCHAR     /SAVE CHARACTER
+/ECHO CHAR ON TTY
+        TAD     SCHAR     /RETRIEVE CHAR
+        CALL
+        TYPE              /TYPE IT OUT
+/NUMBER SCANNER
+/SEE IF SCHAR IS OCTAL DIGIT
+        TAD     SCHAR     /GET CHAR ("0"=260,"7"=267)
+        TAD     SM270     /SUB 270 ("0"=-10,"7"=-11)
+        SMA               /IF AC NOT NEG, THEN CHAR HAS
+                          /CODE GTR THAN THAT OF DIGIT
+        JMP     READ2     /SO GO TO CHAR HANDLER.
+        TAD     SP10      /ADD 10 ("0"=0,"7"=7)
+        SPA               /IF AC NEG, THEN CHAR HAS
+                          /CODE LESS THAN THAT OF DIGIT
+        JMP     READ2     /SO GO TO CHAR HANDLER
+/ADD DIGIT TO PARTIAL NUMBER IN WORD
+        DCA     TEMP      /SAVE DIGIT
+        TAD     WORD      /GET NUMBER SO FAR
+        CLL RAL           /SHIFT AC LEFT THREE BITS
+        RTL
+        TAD     TEMP      /ADD IN NEW DIGIT
+        DCA     WORD      /SAVE RESULT IN WORD
+/CHECK FOR TOO MANY DIGITS, RETURN TO CHAR RDR
+        ISZ     TOTE      /5 DIGITS TYPED?
+        JMP     READ1     /NO - GET NEXT CHAR
+        JMP     ERROR     /YES - GO TO ERROR
+/CHAR SCANNER
+/FIND INPUT CHAR IN TABLE1 AND JUMP TO THE
+/ASSOCIATED ROUTINE IN TABLE2
+/INITIALIZE SEARCH LOOP
+READ2,  CLA
+        TAD     BLIST     /GET PTR TO BEGIN OF TABLE1
+        DCA     SPNTER    /INIT PTR INTO TABLE1
+/SEARCH LOOP
+READ3,  TAD   I SPNTER    /GET CHAR FROM TABLE1
+        ISZ     SPNTER    /POINT SPNTER AT NEXT CHAR
+        SPA               /SKIP IF NOT END OF TABLE1
+                          /(TABLE1 FOLLOWED BY NEG #)
+        JMP     ERROR     /CHAR NOT IN TABLE1 - ERROR
+        CIA               /NEGATE TABLE CHAR
+        TAD     SCHAR     /ADD INPUT CHAR
+        SZA CLA           /SUM ZERO IF CHARS SAME, SKIP
+                          /IF SO
+        JMP     READ3     /OTHERWISE, CONTINUE LOOP
+/JUMP TO ASSOCIATED ROUTINE IN TABLE2
+        TAD     SPNTER          /GET PTR INTO TABLE1
+                                /(SPNTR NOW POINTS ONE PAST
+                                / MATCHING CHAR).
+        TAD     LTABL           /CONVERT INTO PTR INTO TABLE2
+        DCA     TEMP            /PUT TABLE2 ENTRY
+        TAD   I TEMP            / INTO AC
+        DCA     TEMP            /JUMP TO LOC POINTED TO
+        JMP   I TEMP            / BY TABLE ENTRY
+BLIST,  TABLE1                  /POINTER TO BEGINNING OF TABLE1
+LTABL,  TABLE2-TABLE1-1         /CONSTANT TO GET CORRESPONDING
+                                / LOC IN TABLE2
+
+/ *** COMMAND SCANNER TABLES ***
+/EACH ENTRY IN TABLE1 CONTAINS A CHAR.
+/THE CORRESPONDING ENTRY IN TABLE2 CONTAINS A
+/PROCEDURE ASSOCIATED WITH THAT CHAR.
+TABLE1, 215     / CR
+        212     / LF (COMMA = 254)
+        257     / /
+        256     / .
+        301     / A
+        315     / M
+        333     / [ (WAS _ LEFT ARROW)
+        335     / ] (WAS ^ UP ARROW)
+        302     / B
+        307     / G
+        303     / C
+        327     / W
+        320     / P
+        305     / E
+        324     / T
+        321     / Q
+        273     / ;
+         -1     /TABLE FOLLOWED BY NEG NUMBER
+TABLE2, CRDO
+        LFDO
+        SLDO
+        DOTDO
+        ADD
+        MDC
+        BADO
+        UADO
+        BDC
+        GDC
+        CDC
+        WDO
+        PDO
+        EDC
+        TDC
+        QDC
+        SEMIDO
+
+/ ***** ERROR HANDLER *****
+/TYPE "?" AND RETURN TO COMMAND SCANNER
+ERROR,  CLA
+        TAD     SP277          /GET QUESTION MARK
+        CALL
+        TYPE                   /TYPE IT OUT
+        CALL
+        CRLF                   /TYPE CR,LF
+        JMP     READ           /GO TO COMMAND SCANNER
+
+/ *** CONSTANTS ***
+SM270,  -270
+SM5,    -5
+SP10,   10
+SP277,  277
+K0377,  377
+
+
+
+
+/ODT-F VERSION 3 TAPE 4
+
+
+/ ***** THIRD ROM PAGE *****
+*START+400
+
+/ ***** EXAMINE DEPOSIT ROUTINES *****
+/SUBROUTINE TO TYPE CR, LF AND SHUT REGISTER
+CRLF,   TAD     TP215          /GET CR
+        CALL
+        TYPE                   /TYPE IT
+        TAD     TP212          /GET LF
+        CALL
+        TYPE                   /TYPE IT
+        CMA                    /SET AC TO -1
+        DCA     SHUT           /STORE IN SHUT
+        RETURN                 /RETURN
+/SUBROUTINE TO CLOSE REG
+/SEE IF REG ALREADY SHUT
+CLOSE,  ISZ     SHUT           /SKIP IF SHUT=-1
+        SKP
+        RETURN                 /RETURN IF REG ALREADY SHUT
+/SEE IF VALUE TYPED IN
+        CALL
+        NTYPED
+        RETURN                 /RETURN IF NOT
+/STORE TYPED VALUE IN REG
+        TAD     WORD           /GET NEW VALUE
+        CALL
+        SETCAD                 /STORE IT IN CAD
+        RETURN                 /RETURN
+/SUBROUTINE TO SEE IF NUMBER HAS BEEN TYPED
+/SKIP ON RETURN IF ANY NUMBER HAS BEEN TYPED SINCE
+/LAST COMMAND
+NTYPED, TAD     TOTE           /TOTE IS -5 INITIALLY, AND
+        CIA                    / INCREMENTED ONLY IF A NUMBER
+        TAD     TM5            / IS TYPED
+        SZA CLA                /SKIP IF TOTE=-5
+        ISZ   I STACK          /INCREMENT RETURN ADDR
+        RETURN
+/SUBROUTINE TO GET CONTENTS OF CURRENT LOCATION
+/NEW CONTENTS RETURNED IN AC
+GETCAD, TAD     CADF          /GET FIELD OF CURRENT LOC
+        TAD     TP6201         /ADD IN "CDF" INSTRUCTION
+        DCA     DFSET          /STORE IT IN RAM PROGRAM
+        TAD     PGTCD1         /SET RAM PROG TO RETURN TO GETCD1
+        DCA     JADR
+        JMP     DFSET           /EXECUTE RAM PROGRAM - CHANGE FIELD
+                                /TO THAT OF CURRENT LOCATION
+GETCD1, TAD   I CAD            /GET CONTENTS OF CURRENT LOC
+        CDF     FIA            /RESTORE DATA FIELD
+        RETURN                 /RETURN
+/SUBROUTINE TO SET CONTENTS OF CURRENT LOCATION
+/NEW CONTENTS PASSED IN AC
+SETCAD, DCA     TEMP           /SAVE AC
+        TAD     CADF           /GET FIELD OF CURRENT LOC
+        TAD     TP6201         /ADD IN "CDF" INSTRUCTION
+        DCA     DFSET          /STORE IT IN RAM INSTRUCTION
+        TAD     PSTCD1         /SET RAM PROG TO RETURN TO SETCD1
+        DCA     JADR
+        JMP     DFSET          /EXECUTE RAM PROGRAM - CHANGE FIELD
+                                /TO THAT OF CURRENT LOCATION
+SETCD1, TAD     TEMP           /RESTORE AC
+        DCA   I CAD            /SET CURRENT LOC TO NEW VALUE
+        CDF     FIA            /RESTORE DATA FIELD
+        RETURN                 /RETURN
+
+/ *** CONSTANTS ***
+TM5,     -5
+TP212,   212
+TP215,   215
+TP6201,  6201
+PGTCD1,  GETCD1
+PSTCD1,  SETCD1
+
+
+
+
+/ODT-F  VERSION 3  TAPE 5
+
+
+/ ***** EXAMINE/DEPOSIT ROUTINES - CONTINUED *****
+
+/ ***** FOURTH ROM PAGE *****
+*START+600
+/TRANSFER ADDRESS TO COMMAND SCANNER
+COMM,   READ
+/SLASH HANDLER
+/OPEN LOCATION "CADF"."CAD"
+/IF NUMBER TYPED, SET CAD
+SLDO,   TAD     OCADF
+        DCA     CADF
+        CALL
+        NTYPED               /SEE IF NUMBER TYPED
+        JMP     SLDO1        /NO NUM TYPED, LEAVE CAD ALONE
+        TAD     WORD         /ELSE GET NUM TYPED
+        DCA     CAD          /AND SET CAD TO IT
+/TYPE CONTENTS OF "CADF"."CAD"
+SLDO1,  DCA     SHUT         /SET REGISTER STATUS TO "OPEN"
+        CALL
+        GETCAD              /GET CONTENTS OF CURRENT LOC
+        CALL
+        PNUM                /TYPE IT OUT
+        JMP I   COMM        /RETURN TO COMMAND SCANNER
+/CR HANDLER
+/CLOSE LOCATION
+CRDO,   CALL
+        CLOSE               /CLOSE LOCATION
+        TAD     OCADF
+        DCA     CADF
+        CALL
+        CRLF                /TYPE CR,LF
+        JMP I   COMM        /GET NEXT COMMAND
+/, HANDLER (WAS LF INPUT)
+/CLOSE LOCATION AND OPEN NEXT LOCATION
+LFDO,   CALL
+        CLOSE               /CLOSE LOCATION
+        CALL               /TYPE CR,LF (COMMA ECHO DOES NOT
+        CRLF               / ADVANCE THE LINE LIKE LF DID)
+        ISZ     CAD        /POINT CAD AT NEXT LOC
+        NOP                /IN CASE ISZ SKIPS
+        TAD     CADF       /COMPARE CURRENT AND SAVED FIELDS
+        CIA
+        TAD     OCADF
+        SNA CLA            /DIFFERENT?
+        JMP     LFDO1      /NO - GO ON
+        CALL               /YES - PRINT FIELD
+        PFIELD
+/THE FOLLOWING IS AN ENTRY POINT FOR ANY ROUTINE
+/THAT TYPES OUT WHAT LOCATION IT IS OPENING.
+LFDO1,  TAD     CAD        /GET CAD
+        CALL
+        PNUM               /TYPE IT OUT
+        TAD     SP257      /GET ASCII FOR "/"
+        CALL
+        TYPE               /TYPE IT OUT
+        JMP     SLDO1      /REST IS LIKE OPEN REG ROUTINE
+/. HANDLER
+/SET FIELD OF CURRENT LOCATION
+DOTDO,  TAD     WORD       /GET FIELD SPEC FROM WORD
+        CLL RAL           /FIELD SPEC INTO BITS 6-8
+        RTL
+        DCA     CADF      /STORE IT AS CURRENT FIELD
+        TAD     CADF
+        DCA     OCADF
+        TAD     DFSAVE    /DFSAVE INITIALIZED?
+        SMA CLA
+        JMP I   COMM      /YES - RETURN
+        TAD     CADF      /NO - INIT DFSAVE TO CADF
+        DCA     DFSAVE
+        JMP I   COMM      /GET NEXT COMMAND
+/] HANDLER (WAS ^ UP ARROW)
+/PRETEND CAD IS A MEMORY REFERENCE INS AND OPEN
+/LOCATION REFERENCED. IGNORE I BIT.
+UADO,   CALL
+        CLOSE              /CLOSE LOCATION
+        CALL
+        CRLF               /TYPE CR,LF
+        CALL
+        GETCAD             /GET CONTENTS
+        DCA     TEMP       /SAVE THEM IN TEMP
+        TAD     OCADF
+        DCA     CADF
+        TAD     TEMP       /GET BACK CONTENTS
+        AND     SP177         /ISOLATE PAGE ADDR BITS
+        DCA     TEMP2         /AND SAVE THEM IN TEMP2
+        TAD     TEMP          /GET CONTENTS AGAIN
+        AND     SP200         /ISOLATE PAGE ZERO BIT
+        SNA CLA               /REFERENCE TO PAGE ZERO?
+        JMP     UADC1         /YES - SKIP NEXT CODE
+        TAD     CAD           /NO - GET CURRENT ADDR
+        AND     SP7600        /ISOLATE PAGE NUMBER
+UADC1,  TAD     TEMP2         /ADD IN PAGE ADDR
+        DCA     CAD           /PUT INTO CAD
+        JMP     LFDO1         /REST LIKE LF
+/[ HANDLER (WAS _ LEFT ARROW)
+/OPEN LOC POINTED AT BY CURRENT LOC
+BADO,   CALL
+        CLOSE                /CLOSE CURRENT LOC
+        CALL
+        CRLF                 /TYPE CR,LF
+        CALL
+        GETCAD               /GET CONTENTS OF CURRENT LOC
+        DCA     CAD          /MAKE IT INTO NEW LOC
+        TAD     OCADF
+        DCA     CADF
+        JMP     LFDO1        /REST LIKE LF
+/ A,M,I HANDLER
+/OPEN LOC CONTAINING AC, MASK, OR INSTRUCTION FIELD
+ADD,    TAD     ADDR1        /GET REGISTER ADDRESS - ACSAVE
+MDC,    TAD     ADDR2        /OR MASK
+        DCA     CAD          /PUT INTO CAD
+        TAD     CADF
+        DCA     OCADF
+        TAD     ADDR4
+        DCA     CADF
+        JMP     SLDO1        /REST LIKE SLASH
+ADDR1,  ACSAVE-MASK
+ADDR2,  MASK
+ADDR4,  FIA
+
+/ *** CONSTANTS ***
+SP177,   177
+SP200,   200
+SP215,   215
+SP257,   257
+SP260,   260
+SP400,   400
+SP6201,  6201
+SP7600,  7600
+
+
+
+
+/ODT-F VERSION 3 TAPE 6
+
+
+/ ***** BREAKPOINT/CONTINUE ROUTINES *****
+
+/ ***** FIFTH ROM PAGE *****
+*START+1000
+/ C HANDLER
+/CONTINUE EXECUTION OF PROGRAM
+CDC,    TAD     OCADF
+        DCA     CADF
+        CALL; CRLF          /TYPE CR,LF
+        TAD     WORD        /SET CONTINUE COUNT TO
+        CMA                / ITERATE PAST BREAKPOINT
+        DCA     NCONT      / SPECIFIED NUMBER OF TIMES
+/SIMULATE EXECUTION OF THE INSTRUCTION IN
+/LOCATION CONTF.CONT
+/HANDLE IOT OR OPERATE INSTRUCTION
+CONT0,  TAD     CONT        /SET CADF.CAD TO CONTF.CONT
+        DCA     CAD
+        TAD     IFSAVE      /IFSAVE IS CONTINUE FIELD
+        DCA     CADF
+        CALL
+        GETCAD             /GET CONTINUE INSTRUCTION
+        DCA     INS        /STORE IT IN INS
+        ISZ     CONT       /POINT CONT AT NEXT INS TO EXECUTE
+        TAD     CONT       /SET ADDR TO CONT PROG EXEC FROM
+        DCA     SCHAR
+        TAD     INS
+        CLL
+        TAD     FP2000     /OVERFLOW SETS L FOR IOT OR OPER
+        SNL CLA
+        JMP     CONT1      /JMP IF NOT IOT OR OPER
+        TAD     INS        /NEWINS = INS
+        DCA     NEWINS
+        TAD     PNWINS     /SET RAM PROGRAM EXECUTION TO
+        DCA     GDADR      /BEGIN FROM "NEWINS"
+        JMP I   PCNT5      /GO TO EXECUTE RAM
+/PUT EFFECTIVE ADDRESS OF MEMORY REFERENCE INSTRUCTION
+/INTO ADDR
+CONT1,  TAD     INS
+        AND     FP177      /GET ADDRESS ON PAGE
+        DCA     ADDR
+        TAD     INS        /TEST FOR ZERO PAGE
+        AND     FP200
+        SNA CLA
+        JMP     CONT2      /ZERO PAGE - GO ON
+        CMA                /CURRENT PAGE - GET INS LOCATION
+        TAD     CONT       /CONT POINTS ONE PAST INS LOC
+        AND     FP7600     /ISOLATE PAGE NUMBER
+        TAD     ADDR       /ADD TO GET
+        DCA     ADDR       /NEW EFFECTIVE ADDRESS
+/HANDLE INDIRECT REFERENCE
+CONT2,  TAD     IFSAVE     /ASSUME EA IS IN INSTRUCTION FIELD
+        DCA     DFI        /SO SET DFI = IFSAVE
+        TAD     INS        /TEST INS FOR INDIRECT
+        AND     FP400
+        SNA CLA
+        JMP     CONT3      /DIRECT - GO ON
+        TAD     DFSAVE     /INDIRECT - SO EA IS IN DATA FIELD
+        DCA     DFI        /SO SET DFI = DFSAVE
+        TAD     ADDR       /SET CAD = ADDR
+        DCA     CAD
+/HANDLE AUTO-INCREMENT
+        TAD     ADDR       /SEE IF ADDR IS AUTO-INC REGISTER
+        AND     FP7770
+        TAD     FM10
+        SZA CLA
+        JMP     CONT2A     /NOT AUTO-INC - GO ON
+        CALL                    /AUTO-INCR - GET REGISTER VALUE
+        GETCAD
+        IAC                     /INCREMENT IT
+        CALL                    /AND RESTORE
+        SETCAD
+/FINISH HANDLING INDIRECT
+CONT2A, CALL                    /GET CONTENTS OF ADDR
+        GETCAD
+        DCA     ADDR            /AND MAKE THAT NEW ADDR
+/HANDLE JMS, JMP INSTRUCTIONS
+CONT3,  TAD     INS             /SEE IF INS IS JMP OR JMS
+        CLL
+        AND     FP7000
+        TAD     FP4000
+        SNL                     /L=1 IF INS IS JMS OR JMP
+        JMP     CONT4           /NOT JMS OR JMP - GO ON
+        SZA CLA                 /JMS OR JMP - AC=0 IF INS IS JMS
+        JMP     CONT3A          /NOT JMS - GO ON
+        TAD     ADDR            /JMS - EMULATE JMS
+        DCA     CAD
+        TAD     CONT
+        CALL
+        SETCAD                  /SET RETURN ADDRESS
+        ISZ     ADDR            /POINT ADDR AT SUBROUTINE BODY
+CONT3A, TAD     ADDR            /GET JUMP DESTINATION
+        DCA     SCHAR           /AND SET IT
+        TAD     PIFSET          /START RAM PROG EXECUTION
+        DCA     GDADR           /FROM IFSET
+        JMP I   PCNT5           /GO TO EXECUTE RAM PROG
+/HANDLE AND, TAD, DCA, ISZ INSTRUCTIONS
+CONT4,  CLA
+        TAD     INS             /GET INS
+        AND     FP7000          /ISOLATE OPCODE
+        TAD     IADDR
+        DCA     NEWINS          /SET NEWINS = OPCODE I ADDR
+        TAD     DFI
+        TAD     CDFO
+        DCA     DFSET1          /SET DFSET1 = CDF DFI
+        TAD     PDFST1          /SET RAM PROG EXECUTION
+        DCA     GDADR           /TO BEGIN FROM DFSET1
+        JMP I   PCNT5           /GO TO EXECUTE RAM PROG
+
+/ *** CONSTANTS ***
+PNWINS, NEWINS
+PIFSET, IFSET
+PDFST1, DFSET1
+IADDR,  400+ADDR               /INDIRECT ACCESS TO ADDR
+PCNT5,  CONT5
+CDFO,   CDF
+FM10,   -10
+FP177,  177
+FP200,  200
+FP400,  400
+FP2000, 2000
+FP4000, 4000
+FP7000, 7000
+FP7600, 7600
+FP7770, 7770
+
+
+
+
+/ODT-F VERSION 3 TAPE 7
+
+
+/ ***** BREAKPOINT/CONTINUE ROUTINES - CONTINUED *****
+
+/ ***** SIXTH ROM PAGE *****
+*START+1200
+/ G HANDLER
+/GO TO A SPECIFIED LOCATION
+GDC,    TAD     OCADF
+        DCA     CADF
+        CALL;   CRLF          /TYPE CR,LF
+        CMA                   /SET CONTINUE COUNT TO ZERO
+        DCA     NCONT
+        TAD     WORD          /SET ADDR TO CONTINUE PROGRAM
+        DCA     SCHAR         / EXECUTION FROM
+        TAD     CADF          /SET FIELD TO CONTINUE PROGRAM
+        DCA     IFSAVE        / EXECUTION FROM
+        TAD     PIFSTA        /SET RAM PROGRAM EXECUTION TO
+        DCA     GDADR         / BEGIN AT IFSET
+        JMP I   PCONT5         /GO TO EXECUTE RAM PROGRAM
+/ B HANDLER
+/SET BREAKPOINT AT A SPECIFIED LOCATION
+BDC,    TAD     OCADF
+        DCA     CADF
+        CALL
+        CRLF                  /TYPE CR,LF
+        CALL
+        NTYPED                /SEE IF VALUE SPECIFIED
+        JMP     BDO1          /VALUE SPECIFIED - GO ON
+        TAD     WORD          /SET BREAKPOINT ADDRESS
+        DCA     TRAD
+        TAD     CADF          /AND FIELD
+        DCA     TRADF
+        JMP I   PREAD         /GET NEXT COMMAND
+BDO1,   TAD     ODTLOC        /NO VALUE SPECIFIED -
+        DCA     TRAD          / CLEAR BREAKPOINT BY SETTING
+        TAD     FIA           / IT WITHIN ODT-F
+        DCA     TRADF        
+        JMP I   PREAD         /GET NEW COMMAND
+/BREAKPOINT RETURN
+/ENTRY TO ODT UPON ENCOUNTERING BREAKPOINT
+/SAVE STUFF THEN GO TO COMMAND SCANNER
+BKPT,   DCA     ACSAVE        /SAVE AC
+        RAL                   /SAVE LINK
+        DCA     LSAVE
+        7701    /ACL                   /SAVE MQ
+        DCA     MQSAVE
+        RDF                   /SAVE PROGRAM DATA FIELD
+        DCA     DFSAVE
+        CDF     FIA           /SET ODT-F DATA FIELD
+        TAD     TRADF         /SAVE PROGRAM INSTRUCTION FIELD
+        DCA     IFSAVE
+        TAD     TRAD          /AND BREAKPOINT LOCATION
+        DCA     CONT          /FOR CONTINUE
+        TAD     TRAD          /RESTORE BREAKPOINT LOCATION
+        DCA     CAD           / CONTENTS
+        TAD     TRADF
+        DCA     CADF
+        TAD     KEEP
+        CALL
+        SETCAD
+        TAD     CADF          /INITIALIZE OCADF
+        DCA     OCADF
+        ISZ     NCONT         /CONTINUE COUNT OVER?
+        JMP I   PCONT0        /NO - CONTINUE
+        CALL                  /TYPE OUT BKPT FIELD
+        PFIELD
+        TAD     TRAD          /AND LOCATION
+        CALL
+        PNUM
+        TAD     AP250         /TYPE "."
+        CALL
+        TYPE
+        TAD     ACSAVE        /TYPE OUT AC
+        CALL
+        PNUM
+        CALL                  /TYPE CR,LF
+        CRLF
+        JMP I   PREAD         /GET NEXT COMMAND
+
+/ ***** WORD SEARCH ROUTINE *****
+/ W HANDLER
+/SEARCH BETWEEN LIMLO AND LIMHI FOR WORDS THAT
+/MATCH SPECIFIED NUMBER IN MASKED BITS
+WDO,    TAD     OCADF
+        DCA     CADF
+        CALL                  /TYPE CR,LF
+        CRLF
+        TAD     WORD          /MASK SPECIFIED NUMBER
+        AND     MASK
+        DCA     WORD
+        TAD     LIMLO         /INITIALIZE CAD AS MEMORY
+        DCA     CAD           / POINTER FOR SEARCH
+WDO1,   CALL                  /GET MEMORY WORD
+        GETCAD
+        AND     MASK          /MASK IT
+        CIA                   /COMPARE TO WORD
+        TAD     WORD
+        SZA CLA               /EQUAL?
+        JMP     WDO2          /NO - GET NEXT
+        TAD     CAD           /YES - PRINT LOC
+        CALL
+        PNUM
+        TAD     AP257         /PRINT "/"
+        CALL
+        TYPE
+        CALL                  /PRINT CONTENTS
+        GETCAD
+        CALL
+        PNUM
+        CALL                  /TYPE CR,LF
+        CRLF
+WDO2,   TAD     CAD           /GET LOC
+        ISZ     CAD           /POINT AT NEXT LOC
+        NOP                   /IN CASE ISZ SKIPS
+        CIA                   /COMPARE LOC WITH LIMHI
+        TAD     LIMHI
+        SZA CLA               /LIMHI REACHED?
+        JMP     WDO1          /NO - REPEAT LOOP
+        JMP I   PREAD         /YES - GET NEXT COMMAND
+
+/ ***** PRINT FIELD SUBROUTINE *****
+/SUBROUTINE TO PRINT FIELD
+/PRINT FIELD SPECIFIED BY CADF FOLLOWED BY "."
+PFIELD, TAD     CADF          /GET FIELD
+        CLL RAR               /PUT IT IN BITS 9-11
+        RTR
+        TAD     AP260         /ADD IN ASCII FOR NUMBER
+        CALL                  /TYPE IT OUT
+        TYPE
+        TAD     AP256         /TYPE "."
+        CALL
+        TYPE
+        RETURN                /RETURN
+
+/ *** CONSTANTS ***
+AP250,   250
+AP256,   256
+AP257,   257
+AP260,   260
+PIFSTA,  IFSET
+PCONT0,  CONT0
+PCONT5,  CONT5
+PREAD,   READ
+ODTLOC,  20        /ANY UNEXECUTED LOC IN ODT-F
+
+
+
+
+/ODT-F VERSION 3 TAPE 8
+
+
+/ ***** SEVENTH ROM PAGE *****
+*START+1400
+
+/ ***** BREAKPOINT/CONTINUE ROUTINES - CONTINUED *****
+/RESTORE CONDITIONS OF PROGRAM TO BE DEBUGGED AND
+/EXECUTE RAM PROGRAM
+/RAM PROGRAM RETURNS TO PROGRAM BEING DEBUGGED.
+CONT5,  CLA
+        TAD     TRAD          /SET CADF.CAD = TRADF,TRAD
+        DCA     CAD
+        TAD     TRADF
+        DCA     CADF
+        CALL                  /GET BREAKPOINT CONTENTS
+        GETCAD
+        DCA     KEEP          /AND SAVE THEM IN KEEP
+        TAD     TRAP          /PUT TRAP INSTRUCTION
+        CALL
+        SETCAD                /INTO BREAKPOINT LOCATION
+        TAD     ZPAT0         /POINT CAD AT BKPT LINKAGE
+        DCA     CAD           / LOCATIONS
+        TAD     TRAP1         /SET BREAKPOINT LINKAGE LOCATIONS
+        CALL
+        SETCAD
+        ISZ     CAD
+        TAD     TRAP2
+        CALL
+        SETCAD
+        TAD     IFSAVE        /SET IFSET = CIF IFSAVE
+        TAD     PBCIF
+        DCA     IFSET
+        TAD     DFSAVE        /SET DFSET = CDF DFSAVE
+        TAD     PBCDF
+        DCA     DFSET
+        TAD     SCHAR         /SET JUMP ADDRESS
+        DCA     JADR
+        TAD     MQSAVE        /RESTORE MQ
+        MQL
+        TAD     LSAVE         /RESTORE LINK
+        RAR
+        CLA                   /RESTORE AC
+        TAD     ACSAVE
+        JMP I   GDADR         /GO TO EXECUTE RAM PROGRAM
+
+/ *** CONSTANTS ***
+TRAP1,  CIF FIA
+TRAP2,  JMP ZPAT1
+PBCIF,  CIF
+PBCDF,  CDF
+TRAP,   JMP ZPAT
+ZPAT0,  ZPAT
+
+/ ***** PUNCH ROUTINES *****
+/ ; HANDLER
+/SET LOWER LIMIT OF PUNCH COMMAND
+SEMIDO, TAD     WORD
+        DCA     CAD          /SAVE LOWER LIMIT IN CAD
+        JMP I   PBREAD        /GET NEXT COMMAND
+/ Q HANDLER
+/PUNCH FIELD
+QDC,    TAD     OCADF
+        DCA     CADF
+        CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+        TAD     CADF         /GET FIELD
+        TAD     BP300        /FLAG AS FIELD SPEC
+        CALL                 /PUNCH AND ACCUMULATE CHECKSUM
+        TYPE
+        JMP I   PBREAD       /GET NEXT COMMAND
+/ E,T HANDLERS
+/PUNCH CHECKSUM AND TRAILER
+EDC,    CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+        TAD     CHKSUM       /GET CHECKSUM
+        CLL
+        CALL                 /PUNCH IT
+        PUNCH
+TDC,    TAD     RM100        /INIT COUNT
+        DCA     TEMP
+TDO1,   TAD     BP200        /PUNCH A 1 IN CHANNEL 8
+        CALL
+        TYPE
+        ISZ     TEMP         /COUNT OVER
+        JMP     TDO1         /NO - REPEAT
+        DCA     CHKSUM       /YES - REINITIALIZE CHECKSUM
+        JMP I   PBREAD       /GET NEXT COMMAND
+/ P HANDLER
+/PUNCH OUT MEMORY IN BIN FORMAT
+/LOWER LIMIT IN CAD, UPPER LIMIT IN WORD
+PDO,    TAD     OCADF
+        DCA     CADF
+        CLA HLT              /WAIT FOR USER TO TURN ON PUNCH
+        TAD     CAD          /GET STARTING ADDRESS
+        STL                  /PUNCH IT - FLAG AS ADDRESS
+        CALL
+        PUNCH
+PDO1,   CALL                 /GET CONTENTS OF LOC
+        GETCAD
+        CLL                  /PUNCH IT
+        CALL
+        PUNCH
+        TAD     CAD          /COMPARE CURRENT LOC
+        CIA
+        TAD     WORD         /AND HIGH LIMIT
+        SNA CLA              /EQUAL?
+        JMP I   PBREAD       /YES - GET NEXT COMMAND
+        ISZ     CAD          /NO - POINT AT NEXT LOCATION
+        JMP     PDO1         /CONTINUE LOOP
+        JMP     PDO+1       /GO AROUND TOP OF MEMORY -
+                             / PUNCH NEW ORIGIN
+/SUBROUTINE TO PUNCH A NUMBER
+/PUNCH NUMBER IN AC IN BIN FORMAT
+/SET CHANNEL 7 (TO FLAG AN ADDRESS) IF LINK IS SET
+PUNCH,  DCA     TEMP         /SAVE NUMBER
+        TAD     TEMP         /GET HIGH HALF OF NUMBER
+        RTR
+        RTR
+        RTR
+        AND     BP177        /ISOLATE NUMBER AND LINK
+        CALL
+        PUNCH1               /OUTPUT IT
+        TAD     TEMP         /GET LOW HALF OF NUMBER
+        AND     BP77
+        CALL
+        PUNCH1               /OUTPUT IT
+        RETURN              /RETURN
+/SUBROUTINE TO PUNCH AC AND ACCUMULATE CHECKSUM
+PUNCH1, DCA     TEMP2        /SAVE NUMBER
+        TAD     CHKSUM       /ADD IT TO CHECKSUM
+        TAD     TEMP2
+        DCA     CHKSUM
+        TAD     TEMP2        /TYPE IT OUT
+        CALL
+        TYPE
+        RETURN              /RETURN
+
+/ *** CONSTANTS ***
+RM100,  -100
+BP77,   77
+BP177,  177
+BP200,  200
+BP300,  300
+PBREAD, READ
+
+/ ***** BRANCH TO BEGINNING *****
+
+*7776
+        INIT
+        JMP I .-1
+
+$
+
