@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 #!/usr/bin/env python3
 
 """
@@ -176,5 +175,4 @@ def main():
 
 
 if __name__ == "__main__":
->>>>>>> 439d3f4f93d93196fed56186b227f8a1f6b72e0a
     main()

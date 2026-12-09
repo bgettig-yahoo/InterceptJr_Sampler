@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 #
 # 11/26/2026 - run the macro8x compiler
 #
@@ -45,5 +44,3 @@ dir
 
 # sampler_simulator reads the rim_2_octal.txt as the ROM programming
 python3 sampler_simulator.py
-
->>>>>>> 439d3f4f93d93196fed56186b227f8a1f6b72e0a
