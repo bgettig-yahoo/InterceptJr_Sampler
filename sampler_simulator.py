@@ -81,8 +81,7 @@ class Console:
         if ch == EXIT_CHAR:
             self.quit_requested = True
             return
-        if ch == '\n':                    # Enter -> carriage return
-            ch = '\r'
+        # Enter arrives as CR; Ctrl-J sends LF (opens next location in ODT)
         self.queue.append(ord(ch) & 0x7F)
 
     def char_ready(self):
